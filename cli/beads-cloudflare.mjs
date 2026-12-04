@@ -33,7 +33,7 @@ Team
 
 Machines
   bootstrap             A fresh clone of a joined repository: credential, matching bd, readiness check.
-  doctor                Read-only check of bd, the credential and the tracker. --scratch adds a write test.
+  doctor                Read-only check of bd, the credential and the tracker. --mcp probes /mcp; --scratch adds a write test.
   credentials           Resolve the credential without changing anything; --json for a capturing process.
   mcp                   Stdio MCP server for agents, using the credential bd uses (--store <url>).
   cf <args>             Run the tested Cloudflare CLI, e.g. "cf auth login".
@@ -48,14 +48,19 @@ Options
   --store <url>          The store, where no .beads/cloudflare.json names it (doctor, keys, invite, mcp, uninstall).
   --github-repository <owner/repo>  Repository identity for the optional GitHub exchange.
   --trust-store          Trust this store on this host for the GitHub exchange and ambient keys.
+  --mcp                  doctor: also probe /.well-known/oauth-protected-resource/mcp and POST /mcp readiness.
   --scratch              doctor/join: also run a write round trip in a scratch tracker.
   --name <worker>        setup: Worker name (default beads-cloudflare).
   --origin <url>         setup: a custom domain you route to the Worker.
   --no-join              setup: only deploy the store.
   --admin-email <list>   setup: people allowed to manage keys through sign-in (optional).
   --github-policy <file> setup: JSON repository-to-tracker policy for the GitHub exchange.
+  --sign-in              setup: create browser sign-in (Cloudflare Access, e-mail one-time PIN) for MCP
+                         connectors such as claude.ai; allows --admin-email (needs Access permission).
+  --sign-in-email <list> --sign-in-domain <list>
+                         setup: further people (addresses, or e-mail domains like example.com) who may sign in.
   --access-issuer <url> --access-client-id <id> --access-client-secret <secret>
-                         setup: turn on browser sign-in through Cloudflare Access (optional).
+                         setup: use an Access application made by hand instead of --sign-in.
   --no-sign-in           setup: turn browser sign-in off again.
   --from <file.jsonl>    migrate: import this export instead of exporting .beads here.
   --upstream-bd <path>   migrate: the bd that reads the existing workspace (default: the first non-beads-cloudflare bd on PATH).
@@ -81,14 +86,19 @@ const options = {
   agents: { type: "string" },
   "add-to-path": { type: "boolean", default: false },
   "github-repository": { type: "string" },
+  "workspace-root": { type: "string" },
   "trust-store": { type: "boolean", default: false },
   base: { type: "string" },
   json: { type: "boolean", default: false },
+  mcp: { type: "boolean", default: false },
   scratch: { type: "boolean", default: false },
   name: { type: "string" },
   origin: { type: "string" },
   "no-join": { type: "boolean", default: false },
   "no-sign-in": { type: "boolean", default: false },
+  "sign-in": { type: "boolean", default: false },
+  "sign-in-email": { type: "string" },
+  "sign-in-domain": { type: "string" },
   all: { type: "boolean", default: false },
   "replace-existing-workspace": { type: "boolean", default: false },
   "admin-email": { type: "string" },

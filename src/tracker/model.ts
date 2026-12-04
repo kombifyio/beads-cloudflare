@@ -1,6 +1,6 @@
 // Rows, vocabularies and the row -> wire mapping of an issue.
 import type { components } from "../generated/openapi.v0";
-import { safeObject, type Json } from "./util";
+import { safeObject } from "./util";
 
 export interface ClaimInspection {
   state: "none" | "unleased" | "live" | "expired";

@@ -1,7 +1,7 @@
 // Hourly health check (cron): samples the store, keeps a 30 day series in KV and raises an alert by
 // logging a structured error and failing the scheduled run, which Workers observability and Cloudflare
 // cron-failure notifications pick up. No tracker is read or mutated.
-import { storeFor } from "../http/endpoint";
+import { storeFor } from "../store";
 import { breaches, thresholdsFrom, type HealthSample } from "./health";
 
 const PREFIX = "health:hourly:";

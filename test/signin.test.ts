@@ -105,3 +105,57 @@ it("names the refused claim and its governing binding only for a verified GitHub
     expect((await exchange(null, undefined, { GITHUB_READ_APP: JSON.stringify({ app_id: "1000001", installation_id: "12345", repositories: [repository] }) })).detail).toContain("App JWT");
   } finally { fetchSpy.mockRestore(); }
 });
+
+// Sensitive boundary (resource indicators): a client that names the MCP endpoint it was given (the canonical MCP
+// server URI) reaches the consent page for the store's one resource; any other path or origin stays refused.
+it("maps the MCP endpoint resource indicator to the store resource and refuses every other one", async () => {
+  const { exports } = await import("cloudflare:workers");
+  const registered = await exports.default.fetch(new Request("https://beads.test/oauth/register", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Resource Probe", redirect_uris: ["https://client.test/callback"], token_endpoint_auth_method: "none" }),
+  }));
+  expect(registered.status).toBe(201);
+  const { client_id } = (await registered.json()) as { client_id: string };
+  const authorize = (resource: string, language = "en") => {
+    const url = new URL("https://beads.test/authorize");
+    url.search = new URLSearchParams({ response_type: "code", client_id, redirect_uri: "https://client.test/callback", scope: "beads:read beads:write", state: "s", code_challenge: "x".repeat(43), code_challenge_method: "S256", resource }).toString();
+    return exports.default.fetch(new Request(url, { headers: { "Accept-Language": language }, redirect: "manual" }));
+  };
+  for (const resource of ["https://beads.test/mcp", "https://beads.test/mcp/", "https://beads.test"]) {
+    const consent = await authorize(resource);
+    expect(consent.status, resource).toBe(200);
+    const page = await consent.text();
+    expect(page).toContain("Resource Probe wants to use the Beads trackers on <strong>beads.test</strong>");
+    expect(page).toContain("Every tracker on this store.");
+    expect(page).toContain("<code>beads:write</code>");
+  }
+  expect(await (await authorize("https://beads.test/mcp", "de-DE,de;q=0.9")).text()).toContain("Resource Probe erlauben");
+  for (const [metaPath, expectedResource] of [
+    ["/.well-known/oauth-protected-resource", "https://beads.test"],
+    ["/.well-known/oauth-protected-resource/mcp", "https://beads.test/mcp"],
+  ] as const) {
+    const preflight = await exports.default.fetch(new Request(`https://beads.test${metaPath}`, { method: "OPTIONS" }));
+    expect(preflight.status, `OPTIONS ${metaPath}`).toBe(204);
+    expect(preflight.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    const meta = await exports.default.fetch(new Request(`https://beads.test${metaPath}`));
+    expect(meta.status, metaPath).toBe(200);
+    const body = (await meta.json()) as { resource?: string; scopes_supported?: string[] };
+    expect(body.resource, metaPath).toBe(expectedResource);
+    expect(body.scopes_supported).toEqual(expect.arrayContaining(["beads:read", "beads:write", "offline_access"]));
+  }
+  const readOnlyAuthorize = new URL("https://beads.test/authorize");
+  readOnlyAuthorize.search = new URLSearchParams({ response_type: "code", client_id, redirect_uri: "https://client.test/callback", scope: "beads:read", state: "s", code_challenge: "x".repeat(43), code_challenge_method: "S256", resource: "https://beads.test/mcp" }).toString();
+  const readOnlyPage = await (await exports.default.fetch(new Request(readOnlyAuthorize, { redirect: "manual" }))).text();
+  expect(readOnlyPage).not.toContain('value="beads:write" checked');
+  expect(readOnlyPage).toContain('value="offline_access" checked');
+  const omittedScopeAuthorize = new URL("https://beads.test/authorize");
+  omittedScopeAuthorize.search = new URLSearchParams({ response_type: "code", client_id, redirect_uri: "https://client.test/callback", state: "s", code_challenge: "x".repeat(43), code_challenge_method: "S256", resource: "https://beads.test/mcp" }).toString();
+  const omittedScopePage = await (await exports.default.fetch(new Request(omittedScopeAuthorize, { redirect: "manual" }))).text();
+  expect(omittedScopePage).toContain('value="beads:write" checked');
+  expect(omittedScopePage).toContain('value="offline_access" checked');
+  for (const resource of ["https://beads.test/t/", "https://beads.test/mcpx", "https://other.test/mcp"]) {
+    const refused = await authorize(resource);
+    expect(refused.status, resource).toBe(302);
+    expect(refused.headers.get("Location"), resource).toContain("error=invalid_target");
+  }
+});

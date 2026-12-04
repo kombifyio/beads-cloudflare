@@ -40,8 +40,9 @@ try {
   let ready = false;
   const activationDeadline = Date.now() + 5 * 60_000;
   while (Date.now() < activationDeadline) {
-    const response = await fetch(`${base.replace(/\/$/, '')}/healthz`, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
-    const health = response.ok ? await response.json() : null;
+    // A transient network error during a concurrent Worker deployment is another poll, not a verdict.
+    const health = await fetch(`${base.replace(/\/$/, '')}/healthz`, { redirect: 'error', signal: AbortSignal.timeout(10_000) })
+      .then(response => response.ok ? response.json() : null, () => null);
     if (health?.status === 'ok' && health.source_sha === expectedSha && health.worker_version?.tag === expectedSha) { ready = true; break; }
     await new Promise(resolve => setTimeout(resolve, Math.min(60_000, Math.max(0, activationDeadline - Date.now()))));
   }
@@ -84,35 +85,44 @@ finally {
     let used = pool;
     try { used = [...new Set(fs.readFileSync(usedFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)))]; }
     catch { cleanupErrors.push('test-fixture-report'); }
+    // Every cleanup step converges (re-export, delete what is left, re-read), so a transient
+    // network failure on one tracker repeats that tracker's whole cleanup instead of failing the proof.
+    const cleanTracker = async tracker => {
+      const route = `/t/${tracker}/v0/beads`;
+      for (;;) {
+        const page = await request(route + exportRoute, key.key);
+        if (!page.items.length) break;
+        await request(route + '/issues:delete', key.key, 'POST', { ids: page.items.map(issue => issue.id), force: true, cascade: true });
+      }
+      for (const memory of (await request(route + '/memories', key.key)).items) await request(route + `/memories/${encodeURIComponent(memory.key)}`, key.key, 'DELETE');
+      // Unset intentionally preserves normalized vocabularies in the upstream contract.
+      // Clear their projections before deleting the fixture's setting rows.
+      for (const name of ['status.custom', 'types.custom']) await request(route + `/config/${name}`, key.key, 'PUT', { value: '' });
+      // Ordinary enumeration deliberately hides kv.*. Drain bounded full export
+      // pages instead, so portable generic key fixtures cannot survive cleanup.
+      for (;;) {
+        const page = await request(route + '/config:export?limit=200', key.key);
+        if (!page.items.length) break;
+        for (const setting of page.items) await request(route + `/config/${encodeURIComponent(setting.key)}`, key.key, 'DELETE');
+      }
+      const [issues, memories, settings, edges] = await Promise.all([
+        request(route + exportRoute, key.key), request(route + '/memories', key.key),
+        request(route + '/config:export?limit=1', key.key), request(route + '/dependencies:export', key.key),
+      ]);
+      if ([issues, memories, settings, edges].some(page => page.items.length || page.has_more)) throw new Error('live test fixture cleanup did not empty active state');
+      const statuses = await request(route + '/config:statuses', key.key);
+      const types = await request(route + '/config:types', key.key);
+      if (statuses.statuses.length || types.types.length) throw new Error('live test vocabulary cleanup did not empty fixture projections');
+    };
     for (const tracker of used) {
-      try {
-        if (!pool.includes(tracker)) throw new Error('cleanup tracker is outside the admitted pool');
-        const route = `/t/${tracker}/v0/beads`;
-        for (;;) {
-          const page = await request(route + exportRoute, key.key);
-          if (!page.items.length) break;
-          await request(route + '/issues:delete', key.key, 'POST', { ids: page.items.map(issue => issue.id), force: true, cascade: true });
+      if (!pool.includes(tracker)) { cleanupErrors.push(tracker); console.error(`live pair cleanup refused for ${tracker}: cleanup tracker is outside the admitted pool`); continue; }
+      for (let attempt = 1; ; attempt++) {
+        try { await cleanTracker(tracker); break; }
+        catch (error) {
+          if (attempt < 3) { console.error(`live pair cleanup retry ${attempt} for ${tracker}: ${error.message}`); await new Promise(resolve => setTimeout(resolve, attempt * 10_000)); continue; }
+          cleanupErrors.push(tracker); console.error(`live pair cleanup refused for ${tracker}: ${error.message}`); break;
         }
-        for (const memory of (await request(route + '/memories', key.key)).items) await request(route + `/memories/${encodeURIComponent(memory.key)}`, key.key, 'DELETE');
-        // Unset intentionally preserves normalized vocabularies in the upstream contract.
-        // Clear their projections before deleting the fixture's setting rows.
-        for (const name of ['status.custom', 'types.custom']) await request(route + `/config/${name}`, key.key, 'PUT', { value: '' });
-        // Ordinary enumeration deliberately hides kv.*. Drain bounded full export
-        // pages instead, so portable generic key fixtures cannot survive cleanup.
-        for (;;) {
-          const page = await request(route + '/config:export?limit=200', key.key);
-          if (!page.items.length) break;
-          for (const setting of page.items) await request(route + `/config/${encodeURIComponent(setting.key)}`, key.key, 'DELETE');
-        }
-        const [issues, memories, settings, edges] = await Promise.all([
-          request(route + exportRoute, key.key), request(route + '/memories', key.key),
-          request(route + '/config:export?limit=1', key.key), request(route + '/dependencies:export', key.key),
-        ]);
-        if ([issues, memories, settings, edges].some(page => page.items.length || page.has_more)) throw new Error('live test fixture cleanup did not empty active state');
-        const statuses = await request(route + '/config:statuses', key.key);
-        const types = await request(route + '/config:types', key.key);
-        if (statuses.statuses.length || types.types.length) throw new Error('live test vocabulary cleanup did not empty fixture projections');
-      } catch (error) { cleanupErrors.push(tracker); console.error(`live pair cleanup refused for ${tracker}: ${error.message}`); }
+      }
     }
     try {
       await request(`/admin/keys/${encodeURIComponent(key.id)}`, admin, 'DELETE');

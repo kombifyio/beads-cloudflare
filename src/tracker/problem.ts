@@ -41,6 +41,7 @@ const STATUS: Record<string, number> = {
   dependency_exists: 409,
   already_exists: 409,
   precondition_failed: 409,
+  merge_proof_refused: 409,
   internal: 500,
 };
 

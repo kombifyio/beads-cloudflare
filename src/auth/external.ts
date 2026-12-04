@@ -1,7 +1,7 @@
 // Credentials this server resolves itself, beside OAuth tokens: agent API keys and the admin token.
 // The OAuth provider calls this only after its own token lookup fails.
 import type { ResolveExternalTokenInput, ResolveExternalTokenResult } from "@cloudflare/workers-oauth-provider";
-import { storeFor } from "../http/endpoint";
+import { storeFor } from "../store";
 import { parseKey, secretsMatch } from "../tracker/keys";
 import { sha256Hex } from "../tracker/util";
 import type { Principal } from "./scopes";

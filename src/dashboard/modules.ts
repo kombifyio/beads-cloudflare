@@ -6,7 +6,7 @@ export interface Tally { total: number; open: number; in_progress: number; block
 export interface Module { id: string; title: string; status: string; priority: number; assignee?: string; parent?: string; counts: Tally }
 export interface ScopeRow { key: string; counts: Tally }
 export interface Breakdown { generatedAt: string; truncated: boolean; items: number; modules: Module[]; unfiled: Tally; scopes: ScopeRow[]; types: ScopeRow[] }
-export interface IssueLite { id: string; title?: string; status?: string; priority?: number; issue_type?: string; labels?: string[]; parent?: string; assignee?: string; ephemeral?: boolean; no_history?: boolean }
+export interface IssueLite { id: string; title?: string; status?: string; priority?: number; issue_type?: string; labels?: string[]; parent?: string; assignee?: string; ephemeral?: boolean; no_history?: boolean; started_at?: string; closed_at?: string }
 
 const STATUSES = ['open','in_progress','blocked','deferred','closed'] as const;
 const PAGE = 500;

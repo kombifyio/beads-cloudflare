@@ -84,6 +84,7 @@ export async function exchangeCode(
       client_secret: clientCredentials(env).secret,
       code_verifier: input.verifier,
     }),
+    signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) throw new Error(`Access token endpoint answered ${response.status}`);
   const body = (await response.json()) as { id_token?: unknown };
@@ -101,7 +102,7 @@ async function signingKey(env: Env, kid: string | undefined): Promise<CryptoKey>
   if (!fresh(10 * 60_000) || !find()) {
     // Refetch on a stale cache or an unknown kid (key rotation), at most once a minute.
     if (!fresh(60_000) || !jwksCache) {
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`Access JWKS endpoint answered ${response.status}`);
       const body = (await response.json()) as { keys?: Jwk[] };
       jwksCache = { url, keys: body.keys ?? [], fetchedAt: Date.now() };

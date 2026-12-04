@@ -12,7 +12,7 @@ import { validateEvidence } from "./evidence";
 //  - close policy, the ancestor refusal and the cycle refusal are bypassed, because the source already
 //    holds these records; the response counts what was bypassed;
 //  - memories and settings (the latter projecting `status.custom` and `types.custom` as usual) ride along.
-import { checkMembers, METADATA_KEY, boundedText, boundedTitle, nameMember, optBool, optString } from "./body";
+import { checkMembers, boundedText, boundedTitle, nameMember, optBool, optString } from "./body";
 import { claimHolder, guardClaim } from "./claims";
 import { prefixOf, reaches, recordEdgeAdded } from "./edges";
 import { recordEvent, type Ctx } from "./events";

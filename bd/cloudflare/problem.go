@@ -73,11 +73,32 @@ type apiError struct {
 	mapped  error
 }
 
-func (e *apiError) Error() string {
-	if e.mapped != nil {
-		return e.mapped.Error()
+func sanitizeProblemCode(code string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(code)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+			b.WriteRune(r)
+		} else if r == '-' || r == ' ' {
+			b.WriteRune('_')
+		}
 	}
-	return e.problem.Error()
+	return b.String()
+}
+
+func (e *apiError) Error() string {
+	var msg string
+	if e.mapped != nil {
+		msg = e.mapped.Error()
+	} else {
+		msg = e.problem.Error()
+	}
+	if e.problem.RejectedWithoutMutation() && !strings.Contains(msg, "x_outcome=rejected") {
+		if code := sanitizeProblemCode(e.problem.Code); code != "" {
+			return fmt.Sprintf("%s [x_outcome=rejected x_mutation_applied=false code=%s]", msg, code)
+		}
+		return msg + " [x_outcome=rejected x_mutation_applied=false]"
+	}
+	return msg
 }
 
 func (e *apiError) Unwrap() []error {

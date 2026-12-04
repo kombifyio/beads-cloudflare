@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "go_toolchain": "go1.27.2",
+  "go_toolchain": "go1.27.4",
   "dependencies": [
     {
       "module": "github.com/dolthub/eventkit",

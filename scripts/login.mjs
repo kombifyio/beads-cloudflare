@@ -5,41 +5,42 @@
 // Credentials go to ~/.config/beads-cloudflare/credentials.json; nothing here prints a token.
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
+import { configDir } from "../cli/lib.mjs";
+import { refreshOauthCredential, saveOauthCredential } from "../cli/oauth.mjs";
 
 const base = (process.env.BASE_URL ?? "").replace(/\/+$/, "");
 if (!base) {
   console.error("Set BASE_URL.");
   process.exit(2);
 }
-const store = join(homedir(), ".config", "beads-cloudflare");
-const file = join(store, "credentials.json");
+const file = join(configDir(process.platform, process.env, homedir()), "beads-cloudflare", "credentials.json");
 const SCOPE = "beads:read beads:write offline_access";
 const b64url = (buf) => buf.toString("base64url");
 
-const meta = await (await fetch(`${base}/.well-known/oauth-authorization-server`)).json();
+if (process.argv.includes("--refresh")) {
+  const refreshed = await refreshOauthCredential({ base, credentialsFile: file, forceRefresh: true });
+  if (!refreshed) throw new Error("No stored refresh token; sign in first.");
+  console.log(`Refreshed sign-in for ${base}; expires ${refreshed.expires_at}; stored in ${file}.`);
+  process.exit(0);
+}
 
-function save(client, token) {
-  mkdirSync(store, { recursive: true });
-  const all = (() => {
-    try {
-      return JSON.parse(readFileSync(file, "utf8"));
-    } catch {
-      return {};
-    }
-  })();
-  all[base] = {
+const metaRes = await fetch(`${base}/.well-known/oauth-authorization-server`, { redirect: "error", signal: AbortSignal.timeout(15_000) });
+if (!metaRes.ok) throw new Error(`metadata ${metaRes.status}`);
+const meta = await metaRes.json();
+
+async function save(client, token) {
+  const seconds = token.expires_in === undefined ? 3600 : Number(token.expires_in);
+  await saveOauthCredential(file, base, {
     client_id: client.client_id,
     access_token: token.access_token,
-    refresh_token: token.refresh_token ?? all[base]?.refresh_token,
-    expires_at: Date.now() + (token.expires_in ?? 3600) * 1000,
+    refresh_token: token.refresh_token,
+    expires_at: Date.now() + seconds * 1000,
     scope: token.scope,
-  };
-  writeFileSync(file, JSON.stringify(all, null, 2), { mode: 0o600 });
+  });
   console.log(`Signed in to ${base}; scope "${token.scope}"; stored in ${file}.`);
 }
 
@@ -48,22 +49,12 @@ async function tokenRequest(params) {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ ...params, resource: base }),
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
   });
   const json = await response.json();
   if (!response.ok) throw new Error(`token endpoint ${response.status}: ${json.error ?? "error"}`);
   return json;
-}
-
-if (process.argv.includes("--refresh")) {
-  const saved = JSON.parse(readFileSync(file, "utf8"))[base];
-  if (!saved?.refresh_token) throw new Error("No stored refresh token; sign in first.");
-  const token = await tokenRequest({
-    grant_type: "refresh_token",
-    refresh_token: saved.refresh_token,
-    client_id: saved.client_id,
-  });
-  save({ client_id: saved.client_id }, token);
-  process.exit(0);
 }
 
 const server = createServer();
@@ -118,7 +109,7 @@ const code = await new Promise((resolve, reject) => {
   spawn(opener[0], opener[1], { stdio: "ignore", detached: true }).unref();
 });
 
-save(client, await tokenRequest({
+await save(client, await tokenRequest({
   grant_type: "authorization_code",
   code,
   redirect_uri: redirectUri,

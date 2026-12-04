@@ -2,13 +2,15 @@
 // per-user and per-repository files, and the self-test. Pure decisions live in lib.mjs.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { redact, registerSecret } from "./output.mjs";
 import { ambientBeadsStoreTrusted, beadsTokenEnvValid, credentialFilePrivate, credentialFresh, exchangeOrigin, githubCredentialKey, readGithubCredentials, repositoryValid, resolveGithubCredential, updateCredentialFile } from "./github-auth.mjs";
+import { refreshOauthCredential } from "./oauth.mjs";
 import { PACKAGE_ROOT, TESTED_CF, cfAgainstTested, cfLauncherFor, deployPins, ensureToolchain } from "./toolchain.mjs";
 import { wireAgents } from "./agents.mjs";
+import { domainListProblem, ensureAccessSignIn, splitList } from "./access.mjs";
 import {
   BEADS_GITIGNORE,
   NODE_REQUIREMENT,
@@ -375,7 +377,7 @@ async function checkCloudflareCli(report, { dryRun }) {
   const said = cf(["--version"], { timeout: 60000 });
   const version = `${said.stdout}\n${said.stderr}`.split("\n").map((l) => l.trim()).filter(Boolean).at(-1);
   if (said.status !== 0 || !version) {
-    report.fail("cf", `the Cloudflare CLI did not start: ${cfProblem(said)}`, chosen.override ? "unset BEADS_CLOUDFLARE_CF to use the tested cf" : `remove the deploy tooling cache and run setup again (it reinstalls cf ${TESTED_CF()})`);
+    report.fail("cf", `the Cloudflare CLI did not start: ${cfProblem(said)}`, chosen.override ? "unset BEADS_CLOUDFLARE_CF to use the tested cf" : `remove the deploy tooling cache and run ${report.rerun ?? `${NPX} setup`} again (it reinstalls cf ${TESTED_CF()})`);
     return undefined;
   }
   const relation = cfAgainstTested(version);
@@ -458,7 +460,7 @@ function ensureKv(report, name) {
   const title = `${name}-oauth`;
   const listed = cfPages(["kv", "namespaces", "list"]);
   if (listed.problem) {
-    report.fail("KV namespace", listed.problem, `check the Cloudflare login (${cfCommand("auth whoami")}) and the account permissions, then run setup again`);
+    report.fail("KV namespace", listed.problem, `check the Cloudflare login (${cfCommand("auth whoami")}) and the account permissions, then run ${report.rerun ?? `${NPX} setup`} again`);
     return undefined;
   }
   const match = listed.items.find((entry) => entry?.title === title && typeof entry.id === "string");
@@ -470,7 +472,7 @@ function ensureKv(report, name) {
   const parsed = created.status === 0 ? parseCfJson(created.stdout) : undefined;
   if (created.status !== 0 || typeof parsed?.id !== "string" || !/^[0-9a-f]{32}$/.test(parsed.id)) {
     const why = created.status !== 0 ? cfProblem(created) : "its output carries no `id` field with a namespace id";
-    report.fail("KV namespace", `could not create ${title}: ${why}`, "check that the Cloudflare login may create Workers KV namespaces, then run setup again");
+    report.fail("KV namespace", `could not create ${title}: ${why}`, `check that the Cloudflare login may create Workers KV namespaces, then run ${report.rerun ?? `${NPX} setup`} again`);
     return undefined;
   }
   report.ok("KV namespace", `created ${title}`);
@@ -557,7 +559,9 @@ function deploy(report, { name, env, secrets }) {
     }
     const result = cf(args, { cwd: project.dir, env: deployEnv({ name, ...env }), timeout: 600000 });
     if (result.status !== 0) {
-      report.fail("deploy", `${cfCommand("deploy")} failed: ${cfProblem(result)}`, "fix the error above (account limits and login are the usual causes) and run setup again; it picks up where it stopped");
+      // A brand-new account has no workers.dev subdomain until Workers & Pages is opened once; the generic summary hides that line.
+      if (/workers\.dev subdomain/i.test(`${result.stderr}\n${result.stdout}`)) report.fail("deploy", `${cfCommand("deploy")} failed: this Cloudflare account has no workers.dev subdomain yet`, `open the Cloudflare dashboard, go to Compute > Workers & Pages once so the account gets its workers.dev subdomain, then run ${report.rerun ?? `${NPX} setup`} again; it picks up where it stopped`);
+      else report.fail("deploy", `${cfCommand("deploy")} failed: ${cfProblem(result)}`, `fix the error above (account limits and login are the usual causes) and run ${report.rerun ?? `${NPX} setup`} again; it picks up where it stopped`);
       return undefined;
     }
     return { output: `${result.stdout}\n${result.stderr}` };
@@ -997,12 +1001,17 @@ function githubExchangeFailure(error, base) {
   return new Diagnosed("credential", message, "check the network and the store address, then run the command again");
 }
 
-export async function portableGithubCredential({ base, repository, tracker, trustStore = false }) {
+export async function portableGithubCredential({ base, repository, tracker, trustStore = false, forceRefresh = false }) {
   try {
     const origin = exchangeOrigin(base);
     const credentials = readCredentials();
     if (existsSync(credentialsPath()) && !privateEnough(credentialsPath())) throw new Error("credential file is readable by other users; restrict it to its owner");
     if (trustStore) credentials[origin] = { ...credentials[origin], github_trusted: true };
+    if (forceRefresh && credentials[origin]?.github) {
+      const nextGithub = { ...credentials[origin].github };
+      delete nextGithub[githubCredentialKey(repository, tracker)];
+      credentials[origin] = { ...credentials[origin], github: nextGithub };
+    }
     const entry = await resolveGithubCredential({ base, repository, tracker, credentials });
     await updateCredentialFile(credentialsPath(), (document) => {
       document[origin] = { ...document[origin], ...(trustStore ? { github_trusted: true } : {}), github: { ...document[origin]?.github, [githubCredentialKey(repository, tracker)]: { token: entry.token, expires_at: entry.expires_at, ...(entry.renew_at ? { renew_at: entry.renew_at } : {}) } } };
@@ -1026,8 +1035,27 @@ export async function credentialsCommand(flag) {
   const explicit = flag.token ?? process.env.BEADS_CLOUDFLARE_TOKEN ?? (existing.token_env && process.env[existing.token_env]);
   if (!flag.token && explicit && !ambientBeadsStoreTrusted(base, { credentials: readCredentials() })) throw new Diagnosed("credential", `a key is set in the environment, but this host has not said which store it belongs to; it is not sent to ${base}`, trustFix(base, "credentials"));
   const token = explicit || storedKey(base.replace(/\/+$/, ""));
-  if (!token && !repository) throw githubExchangeFailure(new Error("needs github_repository"), base);
-  const entry = token ? { token, expires_at: null } : await portableGithubCredential({ base, repository, tracker, trustStore: flag["trust-store"] && normalizeStoreUrl(flag.base ?? flag.store ?? "").url === normalizeStoreUrl(base).url });
+  let entry = token ? { token, expires_at: null } : null;
+  let githubError;
+  if (!entry && repository) {
+    try {
+      entry = await portableGithubCredential({ base, repository, tracker, trustStore: flag["trust-store"] && normalizeStoreUrl(flag.base ?? flag.store ?? "").url === normalizeStoreUrl(base).url });
+    } catch (error) {
+      githubError = error;
+    }
+  }
+  if (!entry) {
+    try {
+      const oauth = await refreshOauthCredential({ base, credentialsFile: credentialsPath() });
+      if (oauth?.token) entry = { token: oauth.token, expires_at: oauth.expires_at };
+    } catch (error) {
+      if (!githubError) throw error;
+    }
+  }
+  if (!entry) {
+    if (githubError) throw githubError;
+    throw githubExchangeFailure(new Error("needs github_repository"), base);
+  }
   if (flag.json) console.log(JSON.stringify({ token: entry.token, expires_at: entry.expires_at }));
   else console.log("beads-cloudflare: credentials ready; repository files were preserved.");
   return 0;
@@ -1297,7 +1325,78 @@ async function scratchSelfTest(report, { cwd, bin, store, dryRun = false }) {
 }
 
 /** Routine readiness is read-only and works with a repository-scoped key. */
-async function selfTest(report, { cwd, bin, store, dryRun = false, scratch = false }) {
+function parseMcpReply(text, contentType = "", expectedId) {
+  if (contentType.includes("text/event-stream")) {
+    const replies = [];
+    for (const block of text.split(/\r?\n\r?\n/)) {
+      const data = block.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).replace(/^ /, "")).join("\n");
+      if (!data) continue;
+      try { replies.push(JSON.parse(data)); } catch {}
+    }
+    if (expectedId !== undefined) {
+      const matched = replies.find((r) => r && r.id === expectedId);
+      if (matched) return matched;
+    }
+    return replies.at(-1) ?? null;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    if (expectedId !== undefined) {
+      const matched = list.find((r) => r && r.id === expectedId);
+      if (matched) return matched;
+    }
+    return list[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function probeMcpReadiness(report, { base, tracker, key }) {
+  const origin = base.replace(/\/+$/, "");
+  const meta = await request("GET", `${origin}/.well-known/oauth-protected-resource/mcp`, { timeoutMs: 15000 });
+  const rootMeta = meta.status === 200 ? meta : await request("GET", `${origin}/.well-known/oauth-protected-resource`, { timeoutMs: 15000 });
+  if (rootMeta.status !== 200 || !rootMeta.json) {
+    report.fail("mcp discovery", `/.well-known/oauth-protected-resource answered ${rootMeta.status ? `HTTP ${rootMeta.status}` : rootMeta.error}`, "deploy a current beads-cloudflare Worker that serves RFC 9728 protected-resource metadata");
+    return;
+  }
+  const scopes = Array.isArray(rootMeta.json.scopes_supported) ? rootMeta.json.scopes_supported : [];
+  const missing = ["beads:read", "beads:write", "offline_access"].filter((s) => !scopes.includes(s));
+  if (missing.length) {
+    report.fail("mcp oauth scopes", `protected-resource metadata omits ${missing.join(", ")} (only advertises: ${scopes.join(", ") || "none"})`, "upgrade and redeploy the beads-cloudflare Worker so OAuth clients request write and refresh scopes");
+  } else {
+    report.ok("mcp discovery", `${meta.status === 200 ? "/mcp" : "root"} metadata advertises ${scopes.join(", ")}`);
+  }
+  const mcpPost = async (payload) => {
+    try {
+      const res = await fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20000),
+      });
+      const text = await res.text();
+      return { status: res.status, reply: parseMcpReply(text, res.headers.get("content-type") ?? "", payload.id) };
+    } catch (error) {
+      return { status: 0, error: error?.cause?.code ?? error?.message ?? String(error) };
+    }
+  };
+  const initRes = await mcpPost({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "beads-cloudflare-doctor", version: CLI_VERSION } } });
+  if (initRes.status !== 200 || !initRes.reply?.result || initRes.reply?.error) {
+    report.fail("mcp endpoint", `POST /mcp initialize failed (${initRes.status ? `HTTP ${initRes.status}${initRes.reply?.error?.message ? `: ${initRes.reply.error.message}` : ""}` : initRes.error})`, "verify the store credential and Worker deployment, then run doctor --mcp again");
+    return;
+  }
+  const ctxRes = await mcpPost({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "tracker_context", arguments: { tracker } } });
+  if (ctxRes.status !== 200 || !ctxRes.reply?.result || ctxRes.reply?.error || ctxRes.reply.result.isError === true) {
+    const detail = ctxRes.reply?.error?.message ?? ctxRes.reply?.result?.structuredContent?.detail ?? (ctxRes.status ? `HTTP ${ctxRes.status}` : ctxRes.error);
+    report.fail("mcp tracker_context", `POST /mcp tracker_context failed (${detail})`, "check that the credential is allowed on this tracker");
+    return;
+  }
+  report.ok("mcp endpoint", `POST /mcp initialize and tracker_context succeeded for ${tracker}`);
+}
+
+/** Routine readiness is read-only: verify bd, credentials, tracker context and bd --readonly ready. */
+async function selfTest(report, { cwd, bin, store, dryRun = false, scratch = false, mcp = false }) {
   if (scratch) return scratchSelfTest(report, { cwd, bin, store, dryRun });
   report.heading("Read-only readiness");
   const found = findRepoConfig(cwd);
@@ -1361,6 +1460,7 @@ async function selfTest(report, { cwd, bin, store, dryRun = false, scratch = fal
   } finally {
     if (temporary) rmSync(temporary, { recursive: true, force: true });
   }
+  if (mcp) await probeMcpReadiness(report, { base, tracker, key: credential.key });
   report.info("Tracker writes were not exercised. --scratch explicitly runs a write round trip and needs a key authorized for scratch trackers.");
 }
 
@@ -1381,6 +1481,8 @@ export function optionProblems(flag) {
   for (const name of ["bin-dir", "bd-from", "bd-path", "github-policy"]) if (flag[name] !== undefined) check(`--${name}`, pathProblem(flag[name]));
   if (flag["admin-email"]) check("--admin-email", emailListProblem(flag["admin-email"]));
   if (flag["access-issuer"]) check("--access-issuer", httpsUrlProblem(flag["access-issuer"]));
+  if (flag["sign-in-email"]) check("--sign-in-email", emailListProblem(flag["sign-in-email"]));
+  if (flag["sign-in-domain"]) check("--sign-in-domain", domainListProblem(flag["sign-in-domain"]));
   if (flag.token !== undefined && !/^[\x21-\x7e]+$/.test(flag.token)) out.push(["--token", "an agent key has no spaces or control characters"]);
   return out;
 }
@@ -1393,7 +1495,7 @@ export async function doctorCommand(flag) {
     for (const [what, why] of problems) report.fail(what, why, "correct the option and run the command again");
     return report.finish("doctor");
   }
-  await selfTest(report, { cwd: process.cwd(), bin: flag["bd-path"], store: flag.store, dryRun: flag["dry-run"], scratch: flag.scratch });
+  await selfTest(report, { cwd: process.cwd(), bin: flag["bd-path"], store: flag.store, dryRun: flag["dry-run"], scratch: flag.scratch, mcp: flag.mcp });
   return report.finish("doctor");
 }
 
@@ -1511,7 +1613,7 @@ export async function joinCommand(flag, positional, { report: shared, token: han
   const bd = await checkPathResolution(report, installed, binDir, { addToPath: flag["add-to-path"], dryRun, replacingUpstream });
   await selfTest(report, { cwd: dir, bin: bd ?? installed, store: base, scratch: flag.scratch });
   Object.assign(out, { bd: bd ?? installed, key: credential.key, tracker: files.tracker, base, dir });
-  if (report.failures === 0) await wireAgents(report, { dir, base, version: CLI_VERSION, choice: agentChoice?.agents, ask: !quietAgents && agentChoice === undefined && interactive(), dryRun });
+  if (report.failures === 0) await wireAgents(report, { dir, base, tracker: files.tracker, githubRepository, version: CLI_VERSION, choice: agentChoice?.agents, ask: !quietAgents && agentChoice === undefined && interactive(), dryRun });
   return done();
 }
 
@@ -1528,6 +1630,14 @@ export async function bootstrapCommand(flag) {
   if (foreignWorkspaceReason(found.dir)) { report.fail("repository", `${foreignWorkspaceReason(found.dir)}, so bd does not use the Cloudflare store here`, foreignWorkspaceFix(base)); return report.finish("bootstrap"); }
   report.heading(`Bootstrap ${found.dir} (tracker ${cfg.tracker} on ${base})`);
   if (flag["dry-run"]) { report.would("resolve the credential, install the matching bd and read the tracker context; repository files are kept"); return report.finish("bootstrap"); }
+  // A clone brings .beads/ back as 0755 (Git keeps no directory mode) and bd then warns on every command.
+  if (!win) {
+    try {
+      if (!lstatSync(join(found.dir, ".beads")).isSymbolicLink()) chmodSync(join(found.dir, ".beads"), 0o700);
+    } catch {
+      // best effort: a read-only or already private checkout keeps working, and a link to another directory is left alone
+    }
+  }
   if (flag["trust-store"]) {
     // Trust goes only to an origin the user typed: the address in a cloned repository's file cannot grant it.
     if (normalizeStoreUrl(flag.store ?? "").url !== base) { report.fail("--trust-store", `trusting ${base} needs that address typed out, because it comes from .beads/cloudflare.json`, `${NPX} bootstrap --trust-store --store ${base}`); return report.finish("bootstrap"); }
@@ -1551,6 +1661,11 @@ export async function bootstrapCommand(flag) {
   const context = await readContext(base, credential.key, cfg.tracker);
   if (context.problem) { report.fail("tracker context", context.problem, context.refused ? `get a key for tracker ${cfg.tracker} and run: ${NPX} join ${base}` : "check the store address and the network"); return report.finish("bootstrap"); }
   report.ok("credential", `accepted by the store (from ${credential.source})`);
+  // A key read for this run only leaves bd without one afterwards, whichever way it arrived; the join route keeps it.
+  if (credential.kind === "env" || flag["token-file"]) {
+    const needed = credential.kind === "env" ? `${credential.name} and BEADS_CLOUDFLARE_BASE` : "--token-file <file> again";
+    report.note(`note: bootstrap did not store this key: every later bd command here needs ${needed} (bd sends a key only to the address it was given), or join with --token-file <file> once to keep it on this machine`);
+  }
   if (credential.entered) { await saveKey(base, credential.key); report.ok("credential file", `${credentialsPath()} (readable by you only)`); }
   const binDir = resolve(flag["bin-dir"] ?? defaultBinDir(process.platform, process.env, homedir()));
   const installed = await installBinary(report, { binDir, bdFrom: flag["bd-from"] && resolve(flag["bd-from"]), storeVersion: context.doc.x_store_version, releaseBase: flag["release-base"], dryRun: false });
@@ -1562,9 +1677,11 @@ export async function bootstrapCommand(flag) {
 }
 
 export async function setupCommand(flag, positional) {
-  const report = new Report(flag["dry-run"], `${NPX} setup`);
-  const dryRun = flag["dry-run"];
   const name = flag.name ?? "beads-cloudflare";
+  // A rerun must deploy the same Worker and keep a --no-join setup from joining: the FAILED line names this command.
+  const rerun = [NPX, "setup", flag.name ? `--name ${flag.name}` : "", flag["no-join"] ? "--no-join" : ""].filter(Boolean).join(" ");
+  const report = new Report(flag["dry-run"], rerun);
+  const dryRun = flag["dry-run"];
   console.log(`beads-cloudflare ${CLI_VERSION} setup${dryRun ? " (dry run)" : ""}`);
   report.heading("Preflight");
   if (!checkNode(report)) return report.finish("setup");
@@ -1595,6 +1712,12 @@ export async function setupCommand(flag, positional) {
     report.fail("sign-in", "sign-in needs all of --access-issuer, --access-client-id and --access-client-secret, or none of them", "leave them out for agent keys only, which is the default");
     return report.finish("setup");
   }
+  // --sign-in creates the Access application itself; the --access-* options take one made by hand.
+  const createSignIn = Boolean(flag["sign-in"] || flag["sign-in-email"] || flag["sign-in-domain"]);
+  if (createSignIn && (flag["no-sign-in"] || accessGiven.some(Boolean))) {
+    report.fail("sign-in", flag["no-sign-in"] ? "--sign-in and --no-sign-in contradict each other" : "--sign-in creates the Access application; --access-issuer, --access-client-id and --access-client-secret name one made by hand", "use one of them and run the command again");
+    return report.finish("setup");
+  }
 
   report.heading(`Store "${name}"`);
   const statePath = storeStatePath(name);
@@ -1604,6 +1727,7 @@ export async function setupCommand(flag, positional) {
     report.would(`create or reuse the KV namespace ${name}-oauth with: cf kv namespaces list, cf kv namespaces create --title ${name}-oauth`);
     report.would(`generate the admin token and cookie key where the Worker has none (kept in ${statePath}, readable by you only)`);
     report.would(`deploy the Worker "${name}" with: cf deploy --secrets-file <temporary file>   (project: ${join(PACKAGE_ROOT, "cloudflare.config.ts")}${flag.origin ? `, public origin ${flag.origin}` : ", then set its public origin from the deployed address"})`);
+    if (createSignIn) report.would(`create or reuse the browser sign-in with cf zero-trust: the organization, the One-time PIN login method, the policy "${name} sign-in" and the SaaS OIDC application "${name}" (redirect <store>/callback), then store its client as Worker secrets`);
     report.would("create the first agent key through /admin/keys and store it owner-only");
     if (!flag["no-join"]) report.would("then do what join does in this directory: install bd, store the key, write .beads/, run the self-test");
     return report.finish("setup");
@@ -1613,7 +1737,7 @@ export async function setupCommand(flag, positional) {
   // settings forward instead of resetting them, with or without a record of the last run on this machine.
   const existing = inspectWorker(name);
   if (existing.problem) {
-    report.fail("Cloudflare account", existing.problem, `check the Cloudflare login (${cfCommand("auth whoami")}) and the account permissions, then run setup again`);
+    report.fail("Cloudflare account", existing.problem, `check the Cloudflare login (${cfCommand("auth whoami")}) and the account permissions, then run: ${rerun}`);
     return report.finish("setup");
   }
   const found = existing.deployed ?? {};
@@ -1642,6 +1766,12 @@ export async function setupCommand(flag, positional) {
     github_workflow_grants: process.env.BEADS_GITHUB_WORKFLOW_GRANTS ?? (existing.exists ? (found.githubWorkflowGrants ?? "") : (prior?.github_workflow_grants ?? "")),
   };
 
+  // Before anything is deployed: --sign-in needs someone to allow, unless sign-in is on already (its policy has its rules).
+  if (createSignIn && !settings.admin_emails && !flag["sign-in-email"] && !flag["sign-in-domain"] && !settings.access_issuer) {
+    report.fail("sign-in", "nobody would be allowed to sign in", `name the people with --admin-email you@example.com (more with --sign-in-email or --sign-in-domain), then run: ${rerun} --sign-in`);
+    return report.finish("setup");
+  }
+
   // Secrets the Worker already has are left alone (a deploy keeps them); only missing ones are generated and uploaded.
   const secrets = {};
   for (const [secret, field] of [["COOKIE_ENCRYPTION_KEY", "cookie_key"], ["ADMIN_TOKEN", "admin_token"]]) {
@@ -1653,7 +1783,8 @@ export async function setupCommand(flag, positional) {
   const firstSecrets = "ADMIN_TOKEN" in secrets;
   const signIn = !flag["no-sign-in"];
   if (signIn && accessGiven.every(Boolean)) Object.assign(secrets, { ACCESS_CLIENT_ID: flag["access-client-id"], ACCESS_CLIENT_SECRET: flag["access-client-secret"] });
-  const accessSecrets = signIn && (accessGiven.every(Boolean) || (existing.secrets.has("ACCESS_CLIENT_ID") && existing.secrets.has("ACCESS_CLIENT_SECRET")));
+  const workerHasAccessSecrets = existing.secrets.has("ACCESS_CLIENT_ID") && existing.secrets.has("ACCESS_CLIENT_SECRET");
+  let accessSecrets = signIn && (accessGiven.every(Boolean) || workerHasAccessSecrets);
   try {
     writePrivate(statePath, `${JSON.stringify(state, null, 2)}\n`);
   } catch (error) {
@@ -1664,17 +1795,51 @@ export async function setupCommand(flag, positional) {
   const readBack = found.origin && !PLACEHOLDER_ORIGIN.test(found.origin) ? found.origin.replace(/\/+$/, "") : undefined;
   const knownOrigin = flag.origin?.replace(/\/+$/, "") ?? state.origin ?? readBack;
   const settingsFor = (origin) => ({ kvId, origin, adminEmails: settings.admin_emails, accessIssuer: settings.access_issuer, accessSecrets, githubRepositories: settings.github_repositories, githubReadApp: settings.github_read_app, githubMergeCloser: settings.github_merge_closer, githubWorkflowGrants: settings.github_workflow_grants, accountId: login.accountId });
+  // The Access application redirects to <origin>/callback, so it is made once the address is known: before the only
+  // deploy on a rerun, between the two deploys of a new store.
+  const applySignIn = (at) => {
+    report.heading("Browser sign-in (Cloudflare Access)");
+    const result = ensureAccessSignIn({
+      cf, cfPages, cfProblem, report, name, origin: at,
+      rerun: [rerun, "--sign-in", ...["admin-email", "sign-in-email", "sign-in-domain"].filter((f) => flag[f]).map((f) => `--${f} ${flag[f]}`)].join(" "),
+      emails: [...splitList(settings.admin_emails), ...splitList(flag["sign-in-email"])],
+      domains: splitList(flag["sign-in-domain"]),
+      replaceRules: Boolean(flag["sign-in-email"] || flag["sign-in-domain"]),
+      worker: { issuer: found.accessIssuer, hasSecrets: workerHasAccessSecrets },
+      kept: state,
+      keep: (client) => {
+        Object.assign(state, client);
+        writePrivate(statePath, `${JSON.stringify(state, null, 2)}\n`);
+      },
+    });
+    if (!result) return undefined;
+    settings.access_issuer = result.issuer;
+    accessSecrets = true;
+    if (Object.keys(result.secrets).length) report.ok("sign-in client", `uploaded as the Worker secrets ACCESS_CLIENT_ID and ACCESS_CLIENT_SECRET with the deploy${result.created ? ` (kept in ${statePath} until the deploy succeeds)` : ""}`);
+    else report.ok("sign-in client", "the Worker already holds it");
+    return result.secrets;
+  };
+  if (createSignIn && knownOrigin) {
+    const added = applySignIn(knownOrigin);
+    if (!added) return report.finish("setup");
+    Object.assign(secrets, added);
+  }
   const first = deploy(report, { name, env: settingsFor(knownOrigin ?? `https://${name}.example.workers.dev`), secrets });
   if (!first) return report.finish("setup");
   const origin = knownOrigin ?? workersDevOrigin(name) ?? new RegExp(`https://${name}\\.[\\w-]+\\.workers\\.dev`).exec(first.output)?.[0];
   if (!origin) {
-    report.fail("deploy", "could not read the deployed address", "run setup again with --origin https://<the address of the Worker>");
+    report.fail("deploy", "could not read the deployed address", `run ${rerun} with --origin https://<the address of the Worker>`);
     return report.finish("setup");
   }
   if (!knownOrigin) {
+    const added = createSignIn ? applySignIn(origin) : {};
+    if (!added) return report.finish("setup");
     report.info(`public origin ${origin} (read from the deployment); deploying once more to set it`);
-    if (!deploy(report, { name, env: settingsFor(origin), secrets: {} })) return report.finish("setup");
+    if (!deploy(report, { name, env: settingsFor(origin), secrets: added })) return report.finish("setup");
   }
+  // The Worker holds the sign-in client now; the copy kept for an interrupted run goes.
+  delete state.access_client_id;
+  delete state.access_client_secret;
   state.origin = origin;
   state.version = CLI_VERSION;
   state.settings = settings;
@@ -1683,7 +1848,7 @@ export async function setupCommand(flag, positional) {
   await updateCredentialFile(credentialsPath(), document => withCredential(document, exchangeOrigin(origin), { github_trusted: true }));
 
   if (!(await waitForStore(origin))) {
-    report.fail("store reachable", `${origin}/healthz did not answer after the deploy`, "a new workers.dev address can take a minute: run setup again");
+    report.fail("store reachable", `${origin}/healthz did not answer after the deploy`, `a new workers.dev address can take a minute: run ${rerun} again`);
     return report.finish("setup");
   }
   report.ok("store reachable", origin);
@@ -1699,7 +1864,7 @@ export async function setupCommand(flag, positional) {
       // Keep custody intact and stop before the admin key-creation request.
       report.fail("agent key check", check.problem, [
         "the existing key was kept; no replacement key was requested",
-        `for HTTP 403, check the key's read scope and tracker grants; otherwise wait for the store to recover, then run: ${NPX} setup`,
+        `for HTTP 403, check the key's read scope and tracker grants; otherwise wait for the store to recover, then run: ${rerun}`,
       ]);
       return report.finish("setup");
     }
@@ -1707,7 +1872,11 @@ export async function setupCommand(flag, positional) {
   if (!key) {
     const created = await createKey(origin, state.admin_token ?? process.env.BEADS_ADMIN_TOKEN, `agent-${deriveTrackerId(hostname()) || "host"}`);
     if (created.error) {
-      report.fail("agent key", created.error, ["the admin token of this store is in " + statePath + (state.admin_token ? "" : " (missing: set BEADS_ADMIN_TOKEN)"), `then run: ${NPX} setup`]);
+      // The recorded admin token wins over BEADS_ADMIN_TOKEN, so a wrong one has to leave the file before the variable can help.
+      report.fail("agent key", created.error, [
+        `the admin token of this store is in ${statePath}${state.admin_token ? " (it is used first; delete its admin_token field to use BEADS_ADMIN_TOKEN instead)" : " (missing: set BEADS_ADMIN_TOKEN)"}`,
+        `then run: ${rerun}`,
+      ]);
       return report.finish("setup");
     }
     key = created.key;
@@ -1724,7 +1893,8 @@ export async function setupCommand(flag, positional) {
     if (newKey) report.ok("agent key", `created and kept in ${credentialsPath()} (readable by you only)`);
     report.info("Keys are stored for bd; setup never prints their values.");
   } else report.ok("agent key", `already in ${credentialsPath()}`);
-  report.info(settings.access_issuer ? "sign-in: configured (Cloudflare Access)" : "sign-in: off, agent keys only (README, \"Configure sign-in\", turns it on later)");
+  report.info(settings.access_issuer ? "sign-in: configured (Cloudflare Access)" : `sign-in: off, agent keys only (${rerun} --sign-in --admin-email you@example.com turns it on)`);
+  if (settings.access_issuer) report.note(`Connect an agent product (claude.ai and others): add the remote MCP connector ${origin}/mcp, named cf-beads; people sign in through Cloudflare Access. ${origin}/#connect shows where each client takes it.`);
   report.note(`Invite a teammate or another machine: ${NPX} invite --store ${origin}`);
 
   if (flag["no-join"]) return report.finish("setup", `beads-cloudflare: the store is ready at ${origin}.`);
@@ -1781,6 +1951,29 @@ export async function uninstallCommand(flag) {
   return report.finish("uninstall", "beads-cloudflare: uninstalled from this machine.");
 }
 
+function discoverWorkspaceTrackers(workspaceRoot, base) {
+  const map = new Map();
+  if (!workspaceRoot || !existsSync(workspaceRoot)) return map;
+  const wantBase = base.replace(/\/+$/, "");
+  const tryDir = (dir) => {
+    const file = join(dir, ".beads", "cloudflare.json");
+    if (!existsSync(file)) return;
+    try {
+      const cfg = JSON.parse(readFileSync(file, "utf8"));
+      if (cfg?.base?.replace(/\/+$/, "") === wantBase && cfg.tracker && repositoryValid(cfg.github_repository) && !map.has(cfg.tracker)) {
+        map.set(cfg.tracker, cfg.github_repository);
+      }
+    } catch {}
+  };
+  tryDir(workspaceRoot);
+  try {
+    for (const entry of readdirSync(workspaceRoot, { withFileTypes: true })) {
+      if (entry.isDirectory() && !entry.name.startsWith(".")) tryDir(join(workspaceRoot, entry.name));
+    }
+  } catch {}
+  return map;
+}
+
 /** `beads-cloudflare mcp`: a stdio MCP server for agents, authenticated with the credential bd uses here. */
 export async function mcpCommand(flag) {
   const { runBridge } = await import("./mcp-bridge.mjs");
@@ -1791,11 +1984,89 @@ export async function mcpCommand(flag) {
   const base = normalizeStoreUrl(flag.store ?? process.env.BEADS_CLOUDFLARE_BASE ?? found?.config?.base ?? "").url;
   if (!base) throw new Diagnosed("store", "no store: no --store and no .beads/cloudflare.json here", `${NPX} mcp --store <store url>`);
   const repo = found?.config?.base?.replace(/\/+$/, "") === base ? found : undefined;
-  let credential = effectiveCredential({ repoDir: repo?.dir, base, tokenEnv: repo?.config?.token_env });
-  if (!credential && repo?.config?.github_repository) {
-    const entry = await portableGithubCredential({ base, repository: repo.config.github_repository, tracker: repo.config.tracker });
-    credential = { key: entry.token };
+  const defaultGithubRepo = flag["github-repository"] ?? repo?.config?.github_repository;
+  const defaultTracker = flag.tracker ?? repo?.config?.tracker;
+  const workspaceTrackers = discoverWorkspaceTrackers(flag["workspace-root"], base);
+  if (defaultTracker && defaultGithubRepo && !workspaceTrackers.has(defaultTracker)) {
+    workspaceTrackers.set(defaultTracker, defaultGithubRepo);
   }
-  if (!credential) throw new Diagnosed("credential", `no agent key for ${base} on this machine`, `${NPX} join ${base}`);
-  return runBridge({ endpoint: `${base}/mcp`, key: credential.key });
+  const originKey = `oauth:${exchangeOrigin(base)}`;
+  const directPrincipalKey = `direct:${repo?.dir ?? ""}`;
+  const resolveKey = async ({ forceRefresh = false, failedKey = null, tracker: requestedTracker, preferMultiTracker = false, requiredPrincipalKey = null } = {}) => {
+    const resolveDirect = () => {
+      const direct = effectiveCredential({ repoDir: repo?.dir, base, tokenEnv: repo?.config?.token_env });
+      return direct?.key ? { token: direct.key, principalKey: directPrincipalKey } : null;
+    };
+    // Memoize OAuth refresh per resolveKey call so preferMultiTracker never replays a
+    // single-use refresh_token if the first attempt fails with an uncertain transport error.
+    let oauthAttempt;
+    const resolveOauth = () => (oauthAttempt ??= (async () => {
+      try {
+        const refreshed = await refreshOauthCredential({ base, credentialsFile: credentialsPath(), forceRefresh, failedToken: failedKey });
+        return refreshed?.token ? { token: refreshed.token, principalKey: originKey } : null;
+      } catch (error) {
+        return { error };
+      }
+    })());
+
+    // When replaying a pinned mutation_id, stay strictly on the original principal source;
+    // never fall back to a different principal (which would bypass server idempotency).
+    if (requiredPrincipalKey) {
+      if (requiredPrincipalKey === directPrincipalKey) {
+        const direct = resolveDirect();
+        if (direct) return direct;
+        throw new Diagnosed("credential", `pinned static credential for ${base} is no longer available`, `${NPX} join ${base}`);
+      }
+      if (requiredPrincipalKey === originKey) {
+        const oauthRes = await resolveOauth();
+        if (oauthRes?.token) return oauthRes;
+        if (oauthRes?.error) throw oauthRes.error;
+        throw new Diagnosed("credential", `pinned OAuth credential for ${base} is no longer available`, `${NPX} join ${base}`);
+      }
+      if (requiredPrincipalKey.startsWith("github:")) {
+        const spec = requiredPrincipalKey.slice(7);
+        const sep = spec.indexOf("#");
+        const pinnedRepo = sep > 0 ? spec.slice(0, sep) : "";
+        const pinnedTracker = sep > 0 ? spec.slice(sep + 1) : "";
+        if (!pinnedRepo || !pinnedTracker) throw new Diagnosed("credential", `invalid pinned GitHub credential binding for ${base}`, `${NPX} join ${base}`);
+        const entry = await portableGithubCredential({ base, repository: pinnedRepo, tracker: pinnedTracker, forceRefresh });
+        return { token: entry.token, principalKey: requiredPrincipalKey };
+      }
+      throw new Diagnosed("credential", `unknown pinned principal binding for ${base}`, `${NPX} join ${base}`);
+    }
+
+    const direct = resolveDirect();
+    if (direct) return direct;
+    // Portfolio / multi-tracker reads (e.g. beads_actionable_work) need multi-tracker
+    // OAuth when available instead of a single-tracker GitHub token.
+    if (preferMultiTracker) {
+      const oauthRes = await resolveOauth();
+      if (oauthRes?.token) return oauthRes;
+    }
+    const targetTracker = requestedTracker || defaultTracker;
+    let targetRepo = (targetTracker && workspaceTrackers.get(targetTracker)) || (targetTracker === defaultTracker ? defaultGithubRepo : undefined);
+    // Re-scan workspace lazily if a newly added repository tracker is requested after bridge start.
+    if (!targetRepo && targetTracker && flag["workspace-root"]) {
+      for (const [t, r] of discoverWorkspaceTrackers(flag["workspace-root"], base)) {
+        if (!workspaceTrackers.has(t)) workspaceTrackers.set(t, r);
+      }
+      targetRepo = workspaceTrackers.get(targetTracker);
+    }
+    let githubError;
+    if (targetRepo && targetTracker) {
+      try {
+        const entry = await portableGithubCredential({ base, repository: targetRepo, tracker: targetTracker, forceRefresh });
+        return { token: entry.token, principalKey: `github:${targetRepo}#${targetTracker}` };
+      } catch (error) {
+        githubError = error;
+      }
+    }
+    const oauthRes = await resolveOauth();
+    if (oauthRes?.token) return oauthRes;
+    if (githubError) throw githubError;
+    if (oauthRes?.error) throw oauthRes.error;
+    throw new Diagnosed("credential", `no agent key for ${base}${targetTracker ? ` (tracker ${targetTracker})` : ""} on this machine`, `${NPX} join ${base}`);
+  };
+  const initial = await resolveKey({ forceRefresh: false, tracker: defaultTracker });
+  return runBridge({ endpoint: `${base}/mcp`, key: initial.token, initialPrincipalKey: initial.principalKey, defaultTracker: defaultTracker ?? "", resolveKey });
 }

@@ -3,6 +3,7 @@
 import { boundedText, checkMembers, nameMember, optBool, optInt } from "./body";
 import { DEFAULT_LEASE_SECONDS, MAX_LEASE_SECONDS, principalOf, samePrincipal, guardClaim, heldByOther, isHolder, leaseExpired, liveClaim, staleClaim, workerOf } from "./claims";
 import { recordEvent, type Ctx } from "./events";
+import { MERGE_PERMIT_TTL_MS } from "../auth/merge-close";
 import { all, hydratedIssue, issueJson, issueWithCounts, loadIssue, type IssueRow } from "./model";
 import { invalid, issueNotFound, refuse } from "./problem";
 import type { Out } from "./problem";
@@ -289,6 +290,15 @@ export interface CloseInput {
   force: boolean;
   expected?: string;
   token?: number;
+  requireOpen?: boolean;
+}
+
+// Events that change who holds an entry or whether it is open; notes, comments, labels and field edits are not among them.
+const STATE_EVENT_KINDS = ["claimed", "unclaimed", "claim_migrated", "lease_expired", "closed", "reopened", "status_changed", "deleted"];
+function stateMovedSince(ctx: Ctx, id: string, issuedAt: number): boolean {
+  const marks = STATE_EVENT_KINDS.map((_, index) => `?${index + 3}`).join(", ");
+  return all<{ seq: number }>(ctx.sql, `SELECT seq FROM events WHERE tracker = ?1 AND issue_id = ?2 AND kind IN (${marks}) AND ts > ?${STATE_EVENT_KINDS.length + 3} LIMIT 1`,
+    ctx.tracker, id, ...STATE_EVENT_KINDS, new Date(issuedAt).toISOString()).length > 0;
 }
 
 /**
@@ -300,10 +310,18 @@ export function closeRow(ctx: Ctx, row: IssueRow, input: CloseInput): { alreadyC
   checkVersion(row, input.expected);
   const alreadyClosed = row.status === "closed";
   if (alreadyClosed && input.token !== undefined && input.token !== row.fencing) throw staleClaim(input.token, row.fencing);
+  // The permit is bound to the claim generation (fence) and to the entry's state: a new claim, a lapsed lease, a delegated
+  // close, and any claim, release, close, reopen or status change after it was issued make it stale, so a merge never
+  // takes work another session holds or reopened. A note, comment or label written after it was issued moves only the
+  // revision and must not strand an honest merge, so the revision itself is no longer pinned.
   const delegated = ctx.mergePermit && ctx.mergePermit.id === row.id && ctx.mergePermit.tracker === ctx.tracker &&
     ctx.mergePermit.fence === row.fencing &&
-    (liveClaim(row, ctx.now) ? (ctx.mergePermit.principal === (row.claimed_by || row.assignee) && ctx.mergePermit.worker === row.assignee) : ctx.mergePermit.revision === String(row.version));
+    (!liveClaim(row, ctx.now) || (ctx.mergePermit.principal === (row.claimed_by || row.assignee) && ctx.mergePermit.worker === row.assignee)) &&
+    !stateMovedSince(ctx, row.id, ctx.mergePermit.expires - MERGE_PERMIT_TTL_MS);
   if (ctx.mergePermit && !delegated) throw refuse("precondition_failed", "The merge permit no longer matches this issue and claim generation.");
+  if (input.requireOpen && alreadyClosed) {
+    throw refuse("precondition_failed", "issue is already closed; inspect its existing reason/evidence instead of adding duplicate completion evidence", { reason: "already_closed" });
+  }
   const bump = alreadyClosed ? 0 : delegated ? 1 : guardClaim(ctx, row, { token: input.token }, "close");
   const children = openChildren(ctx.sql, ctx.tracker, id);
   if (!input.force) {

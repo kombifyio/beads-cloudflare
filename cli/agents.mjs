@@ -1,6 +1,7 @@
 // Wires coding agents in a repository: an instruction block in CLAUDE.md / AGENTS.md and an MCP server entry
 // (.mcp.json for Claude Code, .codex/config.toml for Codex). Every write is idempotent and keeps what the files already hold.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { agentInstructions, mcpCommand, parseAgents, upsertMarkedBlock, withClaudeMcp, withCodexMcp } from "./lib.mjs";
 
@@ -13,7 +14,14 @@ function update(path, change, dryRun) {
   if (after.text === before) return { changed: false };
   if (!dryRun) {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, after.text);
+    const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temporary, after.text);
+      renameSync(temporary, path);
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
+    }
   }
   return { changed: true };
 }
@@ -21,8 +29,8 @@ function update(path, change, dryRun) {
 const markdown = (result) => (typeof result === "string" ? { text: result } : result);
 
 /** The writes for one agent: [label, path, change]. */
-function plan(agent, dir, base, version) {
-  const entry = mcpCommand(version, base);
+function plan(agent, dir, base, version, { tracker, githubRepository } = {}) {
+  const entry = mcpCommand(version, base, process.platform, { tracker, githubRepository });
   const block = agentInstructions();
   if (agent === "claude") {
     return [
@@ -43,7 +51,7 @@ function plan(agent, dir, base, version) {
  * Writes the agent files. `choice` is the parsed --agents list; without it a terminal user is asked, and anyone else gets
  * the one command that does it later.
  */
-export async function wireAgents(report, { dir, base, version, choice, ask, dryRun }) {
+export async function wireAgents(report, { dir, base, tracker, githubRepository, version, choice, ask, dryRun }) {
   let agents = choice;
   if (agents === undefined && ask) {
     const { createInterface } = await import("node:readline/promises");
@@ -63,7 +71,7 @@ export async function wireAgents(report, { dir, base, version, choice, ask, dryR
   }
   if (!agents.length) return;
   for (const agent of agents) {
-    for (const [label, path, change] of plan(agent, dir, base, version)) {
+    for (const [label, path, change] of plan(agent, dir, base, version, { tracker, githubRepository })) {
       const result = update(path, change, dryRun);
       if (result.problem) report.info(`note: ${agent} ${label}: ${result.problem}`);
       else if (dryRun && result.changed) report.would(`write the ${agent} ${label} into ${path}`);
@@ -87,6 +95,15 @@ export async function agentsCommand(flag, positional, { findRepoConfig, Report, 
     return report.finish("agents");
   }
   report.heading(`Agents in ${found.dir}`);
-  await wireAgents(report, { dir: found.dir, base: found.config.base.replace(/\/+$/, ""), version, choice: parsed.agents, ask: false, dryRun: flag["dry-run"] });
+  await wireAgents(report, {
+    dir: found.dir,
+    base: found.config.base.replace(/\/+$/, ""),
+    tracker: found.config.tracker,
+    githubRepository: found.config.github_repository,
+    version,
+    choice: parsed.agents,
+    ask: false,
+    dryRun: flag["dry-run"],
+  });
   return report.finish("agents", "beads-cloudflare: agents are set up. Restart them to load the MCP server.");
 }

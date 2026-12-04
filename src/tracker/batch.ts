@@ -352,7 +352,7 @@ function applyUpdate(run: Run, plan: Plan, actor: string, at: string, touch: (id
 function applyClose(run: Run, plan: Plan, at: string, touch: (id: string) => void): Json {
   const { ctx } = run;
   const p = plan.payload;
-  checkMembers(p, ["target", "reason", "session", "force", "expected_version", "x_fencing_token"], at, `${at}.`);
+  checkMembers(p, ["target", "reason", "session", "force", "expected_version", "x_fencing_token", "require_open"], at, `${at}.`);
   const ref = refAt(run, p.target, `${at}.target`, plan.index);
   touch(ref.id);
   const row = requireRowAt(run, ref.id, at);
@@ -360,12 +360,14 @@ function applyClose(run: Run, plan: Plan, at: string, touch: (id: string) => voi
   if (expected !== undefined && run.written.has(ref.id)) {
     throw invalid(`${at}.expected_version`, "this row was already written by an earlier item of this request, so no revision token could match");
   }
+  const requireOpen = optBool(p, "require_open", `${at}.require_open`) ?? false;
   const { alreadyClosed } = closeRow(ctx, row, {
     reason: optString(p, "reason", `${at}.reason`, true) ?? "",
     session: optString(p, "session", `${at}.session`, true) ?? "",
     force: optBool(p, "force", `${at}.force`) ?? false,
     expected,
     token: optInt(p, "x_fencing_token", `${at}.x_fencing_token`),
+    requireOpen,
   });
   if (!alreadyClosed) run.written.add(ref.id);
   return { kind: "close", issue_id: ref.id, changed: !alreadyClosed, revision: String(loadIssue(ctx.sql, ctx.tracker, ref.id)!.version) };

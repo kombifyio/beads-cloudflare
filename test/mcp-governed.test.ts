@@ -73,6 +73,26 @@ it("returns an independent readback receipt for every governed write", async () 
   // The receipt names the revision an independent read sees now.
   expect((await tool(token, "beads_show", { tracker: t, id })).structuredContent).toMatchObject({ status: "closed", revision });
 
+  // Closing an already-closed bead again preserves its original close_reason and still verifies cleanly.
+  const reclosed = await tool(token, "beads_close", { tracker: t, id, reason: "duplicate close attempt" });
+  expect(reclosed.isError).toBeFalsy();
+  expect(reclosed.structuredContent.receipt).toContain("already_closed=true");
+  expect(reclosed.structuredContent.already_closed).toBe(true);
+  expect(reclosed.structuredContent.readback).toMatchObject({ status: "closed", close_reason: "proof complete" });
+
+  // Closing an already-closed bead with evidence_comment refuses atomically without appending a duplicate comment.
+  const beforeCount = (await tool(token, "beads_show", { tracker: t, id })).structuredContent.comments.length;
+  const dupEvidence = await tool(token, "beads_close", { tracker: t, id, reason: "again", evidence_comment: "must not duplicate" });
+  expect(dupEvidence.isError).toBe(true);
+  expect(dupEvidence.structuredContent.code).toBe("precondition_failed");
+  expect(dupEvidence.structuredContent.reason).toBe("already_closed");
+  expect((await tool(token, "beads_show", { tracker: t, id })).structuredContent.comments.length).toBe(beforeCount);
+
+  // Whitespace-padded titles and empty labels normalize cleanly without false readback_mismatch.
+  const padded = await tool(token, "beads_create", { tracker: t, title: "  padded title  ", labels: ["clean", "  "] });
+  expect(padded.isError).toBeFalsy();
+  expect(padded.structuredContent.readback).toMatchObject({ title: "padded title", labels: ["clean"] });
+
   // A retried write with the same mutation id is answered from the first result and still read back.
   const again = await tool(token, "beads_create", { tracker: t, title: "H2 MCP proof", issue_type: "chore", mutation_id: "g-1" });
   expect(again.structuredContent.readback.id).toBe(id);
@@ -83,12 +103,12 @@ it("closes with an overlong or multiline reason by moving its full text into the
   const t = "governed";
   const id = (await tool(token, "beads_create", { tracker: t, title: "long reason proof" })).structuredContent.readback.id as string;
   const full = `Summary line of the close.\n${"Overlong reason text that must survive in full. ".repeat(12)}`;
-  const closed = await tool(token, "beads_close", { tracker: t, id, reason: full });
+  const closed = await tool(token, "beads_close", { tracker: t, id, reason: full, worker_actor: "worker-close-proof" });
   expect(closed.isError).toBeFalsy();
   expect(closed.structuredContent.receipt).toMatch(RECEIPT);
   const shown = (await tool(token, "beads_show", { tracker: t, id })).structuredContent;
   expect(shown).toMatchObject({ status: "closed", close_reason: "Summary line of the close." });
-  expect(shown.comments.map((c: { text: string }) => c.text)).toContain(full.trim());
+  expect(shown.comments.map((c: { text: string; author: string }) => ({ text: c.text, author: c.author }))).toContainEqual({ text: full.trim(), author: "governed@example.com" });
 });
 
 // Sensitive boundary: a signed-in human reaches only the stores the repository policy maps.

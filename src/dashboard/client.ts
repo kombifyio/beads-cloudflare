@@ -4,6 +4,7 @@ export const dashboardScript = String.raw`
   'use strict';
   const copy = {
     de: {
+      connectOpen:'Agent verbinden',connectTitle:'Einen Agenten verbinden',connectIntro:'Diese Adresse als Remote-MCP-Server (Streamable HTTP) im Agenten eintragen, mit dem Namen cf-beads. Weitere Felder sind nicht nötig.',connectCopy:'Kopieren',connectCopied:'Kopiert.',connectCopyFailed:'Kopieren nicht möglich: die Adresse markieren und kopieren.',connectWhere:'Wo die Adresse hingehört',connect_claude:'Einstellungen › Konnektoren › Eigenen Konnektor hinzufügen: Name cf-beads, diese URL.',connect_chatgpt:'Einstellungen › Konnektoren › Erstellen (Entwicklermodus): diese URL, Authentifizierung OAuth.',connect_claudecode:'Im Terminal, danach /mcp zum Anmelden:',connect_codex:'Im Terminal, danach codex mcp login cf-beads:',connect_cursor:'Einstellungen › MCP › Neuen MCP-Server hinzufügen, in mcp.json:',connect_vscode:'Im Terminal, oder „MCP: Add Server“ › HTTP:',connectConsent:'Beim ersten Verbinden öffnet sich einmal die Bestätigungsseite dieses Stores: Sie nennt die App, die Tracker und die Rechte, danach folgt die Anmeldung.',connectSignIn:'Das braucht die Browser-Anmeldung dieses Stores (einmal beim Einrichten: setup --sign-in). Ohne sie nimmt der Endpunkt einen Agenten-Schlüssel als Bearer-Token an.',
       tabToday:'Heute',tabProjects:'Projekte',tabMetrics:'Kennzahlen',tabRoadmaps:'Roadmaps',tabState:'Stand',tabRepo:'Repository',refresh:'Aktualisieren',logout:'Abmelden',signedIn:'Angemeldet als',loading:'Daten werden geladen …',failed:'Daten konnten nicht geladen werden. Bitte erneut versuchen.',login:'Anmelden',unauthorized:'Bitte anmelden, um die privaten Beads-Daten zu sehen.',partial:'Nicht alle Tracker konnten gelesen werden; Summen sind unvollständig:',stale:'Dieser Datenstand ist älter als 15 Minuten.',updated:'Stand',footer:'Cloudflare ist die operative Beads-Datenquelle.',readonly:'Lesender Zugriff · keine Aufgabenänderungen',close:'Schließen',
       area:'Bereich',repository:'Repository',search:'Suche',searchWork:'Titel, ID oder Label …',resetFilters:'Filter zurücksetzen',allAreas:'Alle Bereiche',allRepos:'Alle Repositories',filterShown:'{n} von {m} offenen Beads',filterSearchNote:'Die Suche gilt für Listen, nicht für Zu- und Abgänge.',
       todayTitle:'Heute · {date}',sumReady:'{n} Beads sind bereit',sumP0:', davon {n} kritisch (P0)',sumAttention:'. {n} brauchen Aufmerksamkeit',sumWorking:', {n} sind in Arbeit',sumDone:'. Heute abgeschlossen: {n}.',sumNone:'Keine offene Arbeit in dieser Auswahl.',
@@ -12,7 +13,7 @@ export const dashboardScript = String.raw`
       noFocus:'Gerade ist nichts bereit. Sieh unter „Braucht Aufmerksamkeit“ nach.',noAttention:'Nichts hängt fest.',noWorking:'Gerade arbeitet niemand an einer Aufgabe.',noDone:'In den letzten 7 Tagen wurde in dieser Auswahl nichts abgeschlossen.',dropped:'aussortiert',
       chipOverdue:'überfällig',chipDue:'fällig {when}',chipUnblocks:'gibt {n} frei',chipStale:'{n} Tage unverändert',chipAge:'seit {n} Tagen offen',chipUnassigned:'ohne Zuständige',
       rsLapsed:'Liegen geblieben',rsLapsedDetail:'zuletzt geändert {when} · {who}',rsBlocked:'Blockiert',rsDecision:'Entscheidung offen',rsWaiting:'Wartet',liveClaim:'aktiver Claim',noClaim:'ohne Claim',since:'seit {when}',updatedWhen:'geändert {when}',today:'Heute',yesterday:'Gestern',priority:'Priorität',
-      projectsTitle:'Projekte und Meilensteine',projectsHint:'Ein Meilenstein ist ein Beads-Meilenstein oder ein Epic mit dem Meilenstein-Label; sein Fortschritt zählt die abgeschlossenen Beads darunter. Klick auf eine Phase filtert die Liste.',showClosedMilestones:'Abgeschlossene zeigen',milestones:'Meilensteine',projectsSummary:'{open} offen, davon {closable} mit allen Beads erledigt · {done} abgeschlossen · {uncovered} offene Beads hängen an keinem Meilenstein.',msClosable:'alle Beads erledigt',allPhases:'Alle Phasen',noPhase:'Ohne Phase',phaseMeta:'{done}/{total} Meilensteine',noMilestones:'Keine Meilensteine für diese Auswahl.',msActive:'aktiv',msPlanned:'geplant',msDone:'erledigt',colMilestone:'Meilenstein',colPhase:'Phase',colState:'Status',colProgress:'Fortschritt',colOpenBeads:'Offen',blockedShort:'blockiert',inProgressShort:'in Arbeit',
+      projectsTitle:'Projekte und Meilensteine',projectsHint:'Ein Meilenstein ist ein Beads-Meilenstein oder ein Epic mit dem Meilenstein-Label; sein Fortschritt zählt die abgeschlossenen Beads darunter. Phasen in ihrer Reihenfolge, darin erledigte, aktive und geplante Meilensteine nach Version. Beginn ist der erste Arbeitsbeginn eines Beads darunter, Abschluss der Abschluss des Meilensteins; geplante Termine gibt es nicht. Klick auf eine Phase zeigt nur sie.',showClosedMilestones:'Abgeschlossene zeigen',milestones:'Meilensteine',projectsSummary:'{open} offen, davon {closable} mit allen Beads erledigt · {done} abgeschlossen · {uncovered} offene Beads hängen an keinem Meilenstein.',msClosable:'alle Beads erledigt',allPhases:'Alle Phasen',noPhase:'Ohne Phase',phaseMeta:'{done}/{total} Meilensteine',noMilestones:'Keine Meilensteine für diese Auswahl.',msActive:'aktiv',msPlanned:'geplant',msDone:'erledigt',colMilestone:'Meilenstein',colPhase:'Phase',colOrder:'#',colProject:'Projekt',colStart:'Beginn',colClose:'Abschluss',colDuration:'Dauer',durationDays:'{n} T',running:'läuft',colState:'Status',colProgress:'Fortschritt',colOpenBeads:'Offen',blockedShort:'blockiert',inProgressShort:'in Arbeit',
       metricsTitle:'Kennzahlen',metricsHint:'Zufluss, Abschluss und Rückstand. Abschluss misst erledigte Arbeit, nicht Produktreife.',mCreated:'Neu',mDone:'Erledigt',mDropped:'Aussortiert',mNet:'Rückstand netto',mRate:'Ø erledigt pro Tag',mAge:'Medianalter offen',mDays:'{n} Tage',mWindow:'in {n} Tagen',mNetGood:'Rückstand sinkt',mNetBad:'Rückstand wächst',mAgeSub:'Tage seit Anlage',
       flowTitle:'Neu und erledigt pro Tag',flowHint:'Aussortiertes zählt nicht als erledigt. Tage nach UTC.',legendDone:'Erledigt',legendCreated:'Neu',table:'Tabelle',flowNote:'Im Zeitraum aussortiert: {n} (nicht im Diagramm).',backlogTitle:'Offene Beads im Verlauf',backlogHint:'Tägliche Messung aller aktiven Beads (Epics eingeschlossen), nicht rückgerechnet.',backlogFiltered:'Für dieses Repository gibt es keine eigene Tagesmessung; der Verlauf zeigt die Auswahl ohne Repository-Filter.',backlogOpen:'Offen',utcDays:'Tagesstände nach UTC.',noHistory:'Noch keine historischen Beobachtungen. Der Verlauf wächst mit den täglichen Erfassungen.',current:'aktuell',
       repositories:'Repositories',repoMetricsHint:'Klick auf eine Zeile zeigt die Arbeit dieses Repositorys unter „Heute“. Geteilte Tracker werden über das konfigurierte Repository-Label aufgeteilt.',colOpen:'Offen',colP0:'P0',colP1:'P1',colWorking:'In Arbeit',colAttention:'Aufmerksamkeit',colCreated7:'Neu 7 T',colDone7:'Erledigt 7 T',colNet7:'Netto 7 T',sortAscending:'Aufsteigend sortieren',sortDescending:'Absteigend sortieren',noRepos:'Keine Repositories für diese Auswahl.',
@@ -24,6 +25,7 @@ export const dashboardScript = String.raw`
       total:'Alle',open:'Offen',in_progress:'In Arbeit',blocked:'Blockiert',closed:'Abgeschlossen',deferred:'Zurückgestellt',pinned:'Angeheftet',active:'Aktiv',completion:'Fortschritt',all:'Alle',date:'Datum',tasks:'Aufgaben',owner:'Zuständig',type:'Typ',description:'Beschreibung',comments:'Kommentare',dependencies:'Abhängigkeiten',none:'Keine Angaben',unassigned:'Unzugewiesen',changedAt:'Geändert',id:'ID',titleCol:'Titel',status:'Status'
     },
     en: {
+      connectOpen:'Connect an agent',connectTitle:'Connect an agent',connectIntro:'Add this address as a remote MCP server (Streamable HTTP) in your agent, named cf-beads. No other fields are needed.',connectCopy:'Copy',connectCopied:'Copied.',connectCopyFailed:'Could not copy: select the address and copy it.',connectWhere:'Where to paste it',connect_claude:'Settings › Connectors › Add custom connector: name cf-beads, this URL.',connect_chatgpt:'Settings › Connectors › Create (developer mode): this URL, authentication OAuth.',connect_claudecode:'In a terminal, then /mcp to sign in:',connect_codex:'In a terminal, then codex mcp login cf-beads:',connect_cursor:'Settings › MCP › Add new MCP server, in mcp.json:',connect_vscode:'In a terminal, or “MCP: Add Server” › HTTP:',connectConsent:'On the first connection, this store’s confirmation page opens once: it names the app, the trackers and the permissions, then you sign in.',connectSignIn:'This needs the store’s browser sign-in (set up once with setup --sign-in). Without it, the endpoint takes an agent key as a bearer token.',
       tabToday:'Today',tabProjects:'Projects',tabMetrics:'Metrics',tabRoadmaps:'Roadmaps',tabState:'State',tabRepo:'Repository',refresh:'Refresh',logout:'Sign out',signedIn:'Signed in as',loading:'Loading data …',failed:'Could not load data. Please try again.',login:'Sign in',unauthorized:'Sign in to view private Beads data.',partial:'Not every tracker could be read; totals are incomplete:',stale:'This snapshot is more than 15 minutes old.',updated:'Updated',footer:'Cloudflare is the operational Beads data source.',readonly:'Read-only access · no task changes',close:'Close',
       area:'Area',repository:'Repository',search:'Search',searchWork:'Title, ID or label …',resetFilters:'Reset filters',allAreas:'All areas',allRepos:'All repositories',filterShown:'{n} of {m} open beads',filterSearchNote:'Search narrows lists, not inflow and outflow.',
       todayTitle:'Today · {date}',sumReady:'{n} beads are ready',sumP0:', {n} of them critical (P0)',sumAttention:'. {n} need attention',sumWorking:', {n} are in progress',sumDone:'. Closed today: {n}.',sumNone:'No open work in this selection.',
@@ -32,7 +34,7 @@ export const dashboardScript = String.raw`
       noFocus:'Nothing is ready right now. Check “Needs attention”.',noAttention:'Nothing is stuck.',noWorking:'Nobody is working on a task right now.',noDone:'Nothing in this selection was closed in the last 7 days.',dropped:'dropped',
       chipOverdue:'overdue',chipDue:'due {when}',chipUnblocks:'unblocks {n}',chipStale:'unchanged for {n} days',chipAge:'open for {n} days',chipUnassigned:'unassigned',
       rsLapsed:'Stalled',rsLapsedDetail:'last changed {when} · {who}',rsBlocked:'Blocked',rsDecision:'Decision needed',rsWaiting:'Waiting',liveClaim:'live claim',noClaim:'no claim',since:'since {when}',updatedWhen:'changed {when}',today:'Today',yesterday:'Yesterday',priority:'Priority',
-      projectsTitle:'Projects and milestones',projectsHint:'A milestone is a Beads milestone or an epic with the milestone label; its progress counts the closed beads beneath it. Click a phase to filter the list.',showClosedMilestones:'Show closed',milestones:'Milestones',projectsSummary:'{open} open, {closable} of them with every bead done · {done} closed · {uncovered} open beads hang on no milestone.',msClosable:'all beads done',allPhases:'All phases',noPhase:'No phase',phaseMeta:'{done}/{total} milestones',noMilestones:'No milestones match this selection.',msActive:'active',msPlanned:'planned',msDone:'done',colMilestone:'Milestone',colPhase:'Phase',colState:'State',colProgress:'Progress',colOpenBeads:'Open',blockedShort:'blocked',inProgressShort:'in progress',
+      projectsTitle:'Projects and milestones',projectsHint:'A milestone is a Beads milestone or an epic with the milestone label; its progress counts the closed beads beneath it. Phases in their order, inside each finished, active and planned milestones by version. Start is the first work start of a bead beneath it, close the milestone\'s own close; there are no planned dates. Click a phase to show only it.',showClosedMilestones:'Show closed',milestones:'Milestones',projectsSummary:'{open} open, {closable} of them with every bead done · {done} closed · {uncovered} open beads hang on no milestone.',msClosable:'all beads done',allPhases:'All phases',noPhase:'No phase',phaseMeta:'{done}/{total} milestones',noMilestones:'No milestones match this selection.',msActive:'active',msPlanned:'planned',msDone:'done',colMilestone:'Milestone',colPhase:'Phase',colOrder:'#',colProject:'Project',colStart:'Start',colClose:'Closed',colDuration:'Duration',durationDays:'{n} d',running:'running',colState:'State',colProgress:'Progress',colOpenBeads:'Open',blockedShort:'blocked',inProgressShort:'in progress',
       metricsTitle:'Metrics',metricsHint:'Inflow, completion and backlog. Completion measures finished work, not product readiness.',mCreated:'Created',mDone:'Done',mDropped:'Dropped',mNet:'Net backlog',mRate:'Done per day',mAge:'Median open age',mDays:'{n} days',mWindow:'in {n} days',mNetGood:'backlog shrinks',mNetBad:'backlog grows',mAgeSub:'days since creation',
       flowTitle:'Created and done per day',flowHint:'Dropped work does not count as done. Days in UTC.',legendDone:'Done',legendCreated:'Created',table:'Table',flowNote:'Dropped in this window: {n} (not charted).',backlogTitle:'Open beads over time',backlogHint:'Daily measurement of all active beads (epics included), not reconstructed.',backlogFiltered:'This repository has no daily measurement of its own; the history shows the selection without the repository filter.',backlogOpen:'Open',utcDays:'Daily observations in UTC.',noHistory:'No historical observations yet. History grows with daily captures.',current:'current',
       repositories:'Repositories',repoMetricsHint:'Click a row to see that repository\'s work under “Today”. Shared trackers are split by the configured repository label.',colOpen:'Open',colP0:'P0',colP1:'P1',colWorking:'In progress',colAttention:'Attention',colCreated7:'New 7 d',colDone7:'Done 7 d',colNet7:'Net 7 d',sortAscending:'Sort ascending',sortDescending:'Sort descending',noRepos:'No repositories match this selection.',
@@ -87,7 +89,7 @@ export const dashboardScript = String.raw`
   try { const saved = JSON.parse(localStorage.getItem('beads.dashboard.filters') || '{}'); ['group', 'repo'].forEach(k => { if (typeof saved[k] === 'string') filters[k] = saved[k]; }); } catch {}
   const saveFilters = () => { try { localStorage.setItem('beads.dashboard.filters', JSON.stringify({group:filters.group, repo:filters.repo})); } catch {} };
   const expanded = {focus:false, attention:false, working:false, done:false};
-  let windowDays = 30, showDropped = false, showClosedMilestones = false, phaseFilter = null, repoSort = {key:'open', direction:-1};
+  let windowDays = 30, showDropped = false, showClosedMilestones = true, phaseFilter = null, repoSort = {key:'open', direction:-1};
 
   async function get(url) { const response = await fetch(url, {cache:'no-store', credentials:'same-origin', signal:AbortSignal.timeout(60000)}); if (!response.ok) { const err = new Error('request failed'); err.status = response.status; throw err; } return response.json(); }
   function message(node, key) { clear(node); node.append(el('p', t(key), 'empty')); }
@@ -247,7 +249,11 @@ export const dashboardScript = String.raw`
     catch (err) { if (request === milestoneRequest) error($('milestone-list'), err); }
   }
   const msKind = (m) => m.status === 'closed' ? 'done' : m.counts.total > 0 && m.counts.active === 0 ? 'closable' : m.status === 'in_progress' || m.counts.closed > 0 || m.counts.in_progress > 0 ? 'active' : 'planned';
-  const MS_ORDER = {closable:0, active:1, planned:2, done:3};
+  // Inside a phase: finished first, then milestones whose beads are all done, active, planned; each by version, then actual start.
+  const MS_ORDER = {done:0, closable:1, active:2, planned:3};
+  const versionKey = (m) => m.version ? m.version.split('.').map(n => n.padStart(4, '0')).join('.') : '~';
+  const instant = (value) => { const n = value ? Date.parse(value) : NaN; return Number.isFinite(n) ? n : null; };
+  const calDate = (value) => { const n = instant(value); if (n === null) return '—'; const d = new Date(n); return d.toLocaleDateString(locale(), d.getFullYear() === new Date().getFullYear() ? {day:'2-digit', month:'short'} : {day:'2-digit', month:'short', year:'numeric'}); };
   function milestoneRows() {
     // The focus report names the owning repository of every container, closed ones included.
     const owners = (focus && focus.containers) || {};
@@ -258,43 +264,68 @@ export const dashboardScript = String.raw`
     }
     return rows;
   }
+  // Actual period only: from the first start to the close, or to now while work runs; nothing is planned or estimated.
+  function period(from, to, running) {
+    const a = instant(from), b = to ? instant(to) : running ? Date.now() : null;
+    return {from:a, to:b, days:a !== null && b !== null && b >= a ? Math.round((b - a) / DAY) : null, running:Boolean(a !== null && !to && running)};
+  }
+  function durationCell(span, scale, kind) {
+    const cell = el('td', undefined, 'ms-span'), text = span.days === null ? '—' : fmt('durationDays', {n:num(span.days)}) + (span.running ? ' · ' + t('running') : '');
+    cell.append(el('span', text));
+    // A slim retrospective bar on the common time axis of the shown rows; the text above carries the values.
+    const track = el('span', undefined, 'span-bar'); track.setAttribute('aria-hidden', 'true');
+    if (span.days !== null && scale.hi > scale.lo) { const at = (n) => Math.max(0, Math.min(100, (n - scale.lo) / (scale.hi - scale.lo) * 100)), seg = el('i', undefined, kind); seg.style.left = at(span.from) + '%'; seg.style.width = Math.max(1.5, at(span.to) - at(span.from)) + '%'; track.append(seg); }
+    cell.append(track);
+    return cell;
+  }
+  function progressCell(closed, total, completion, done) {
+    const cell = el('td'), progress = el('div', undefined, 'ms-progress'), meter = el('div', undefined, 'meter' + (done ? ' done' : '')), fill = el('i'); fill.style.width = completion + '%'; meter.append(fill);
+    progress.append(meter, el('span', num(closed) + '/' + num(total) + ' · ' + completion + ' %')); cell.append(progress); return cell;
+  }
   function renderProjects() {
-    const list = $('milestone-list'), phases = $('phase-list');
+    const list = $('milestone-list');
     if (!milestoneData) return;
-    const all = milestoneRows(), keys = [...new Set(all.map(m => m.central || ''))].sort(phaseCompare);
-    // Without any phase label there is nothing to pick between, so the tiles stay hidden.
-    clear(phases); phases.hidden = keys.length === 1 && !keys[0];
-    keys.forEach(key => {
-      const items = all.filter(m => (m.central || '') === key), total = items.reduce((n, m) => n + m.counts.total, 0), closed = items.reduce((n, m) => n + m.counts.closed, 0), done = items.filter(m => m.status === 'closed').length;
-      const card = el('button', undefined, 'phase'); card.type = 'button'; card.setAttribute('aria-pressed', String(phaseFilter === key));
-      const name = key ? labelFor('phases', key) : ''; card.append(el('span', key || t('noPhase'), 'phase-key'), el('span', name || key || t('noPhase'), 'phase-name'));
-      const meter = el('div', undefined, 'meter' + (total && closed === total ? ' done' : '')), fill = el('i'); fill.style.width = (total ? Math.round(closed / total * 100) : 0) + '%'; meter.append(fill);
-      const m = el('div', undefined, 'phase-meta'); m.append(el('span', fmt('phaseMeta', {done:num(done), total:num(items.length)})), el('span', (total ? Math.round(closed / total * 100) : 0) + ' %'));
-      card.append(meter, m); card.title = num(closed) + '/' + num(total) + ' Beads';
-      card.addEventListener('click', () => { phaseFilter = phaseFilter === key ? null : key; renderProjects(); });
-      phases.append(card);
-    });
+    const all = milestoneRows();
     const shown = all.filter(m => (phaseFilter === null || (m.central || '') === phaseFilter) && (showClosedMilestones || m.status !== 'closed'))
-      .sort((a, b) => phaseCompare(a.central, b.central) || (MS_ORDER[msKind(a)] - MS_ORDER[msKind(b)]) || String(a.version).localeCompare(String(b.version), undefined, {numeric:true}) || a.title.localeCompare(b.title));
+      .sort((a, b) => phaseCompare(a.central, b.central) || (MS_ORDER[msKind(a)] - MS_ORDER[msKind(b)]) || versionKey(a).localeCompare(versionKey(b)) || ((instant(a.startedAt) ?? Infinity) - (instant(b.startedAt) ?? Infinity) || 0) || a.title.localeCompare(b.title));
     const uncovered = ((milestoneData && milestoneData.repositories) || []).filter(r => !filters.group || r.group === filters.group).reduce((n, r) => n + (r.uncovered || 0), 0);
     $('projects-summary').textContent = fmt('projectsSummary', {open:num(all.filter(m => m.status !== 'closed').length), closable:num(all.filter(m => msKind(m) === 'closable').length), done:num(all.filter(m => m.status === 'closed').length), uncovered:num(uncovered)});
     $('milestones-count').textContent = num(shown.length);
     clear(list);
     if (!shown.length) { message(list, 'noMilestones'); return; }
-    const {table:tbl, body} = table(['colMilestone', 'colPhase', 'colState', 'colProgress', 'colOpenBeads']); tbl.className = 'ms-table';
-    tbl.tHead.rows[0].cells[4].className = 'num';
+    const spans = new Map(shown.map(m => [m.id, period(m.startedAt, m.closedAt, msKind(m) !== 'done' && msKind(m) !== 'planned')]));
+    const ends = [...spans.values()].filter(p => p.days !== null), scale = {lo:Math.min(...ends.map(p => p.from)), hi:Math.max(...ends.map(p => p.to))};
+    const headers = ['colOrder', 'colPhase', 'colProject', 'colMilestone', 'colState', 'colStart', 'colClose', 'colDuration', 'colProgress', 'colOpenBeads'];
+    const {table:tbl, body} = table(headers); tbl.className = 'ms-table';
+    tbl.tHead.rows[0].cells[0].className = 'num'; tbl.tHead.rows[0].cells[9].className = 'num';
+    let phase, order = 0;
     shown.forEach(m => {
-      const row = el('tr', undefined, 'clickable'), cell = el('td', undefined, 'ms-cell'), name = el('button', undefined, 'work-title');
+      const key = m.central || '';
+      if (phase !== key) {
+        phase = key;
+        // Phase header: its whole period across every milestone of the phase in this selection, closed ones included.
+        const items = all.filter(x => (x.central || '') === key), total = items.reduce((n, x) => n + x.counts.total, 0), closed = items.reduce((n, x) => n + x.counts.closed, 0), done = items.filter(x => x.status === 'closed').length;
+        const starts = items.map(x => instant(x.startedAt)).filter(n => n !== null), closes = items.map(x => instant(x.closedAt)).filter(n => n !== null);
+        const first = starts.length ? new Date(Math.min(...starts)).toISOString() : null, finished = done === items.length, last = finished && closes.length ? new Date(Math.max(...closes)).toISOString() : null;
+        const head = el('tr', undefined, 'phase-row'), label = el('td'), toggle = el('button', undefined, 'link-button phase-toggle'), name = key ? labelFor('phases', key) : '';
+        label.colSpan = 4; toggle.type = 'button'; toggle.setAttribute('aria-pressed', String(phaseFilter === key));
+        if (key && name && name !== key) toggle.append(el('span', key, 'phase-key'), document.createTextNode(name)); else toggle.append(document.createTextNode(key || t('noPhase')));
+        toggle.addEventListener('click', () => { phaseFilter = phaseFilter === key ? null : key; renderProjects(); });
+        label.append(toggle);
+        const span = period(first, last, !finished), completion = total ? Math.round(closed / total * 100) : 0;
+        head.append(label, el('td', fmt('phaseMeta', {done:num(done), total:num(items.length)}), 'sub-cell'), el('td', calDate(first), 'ms-date'), el('td', calDate(last), 'ms-date'), durationCell(span, scale, finished ? 'done' : 'active'),
+          progressCell(closed, total, completion, total > 0 && closed === total), el('td', num(items.reduce((n, x) => n + x.counts.active, 0)), 'num'));
+        body.append(head);
+      }
+      const kind = msKind(m), row = el('tr', undefined, 'clickable ms-' + kind), cell = el('td', undefined, 'ms-cell'), name = el('button', undefined, 'work-title');
       name.type = 'button'; if (m.version) name.append(el('span', 'v' + m.version, 'vers')); name.append(document.createTextNode(m.name)); name.addEventListener('click', (e) => { e.stopPropagation(); openIssue({id:m.id, title:m.title}, m.catalog); });
-      cell.append(name, el('span', m.repo + ' · ' + m.id, 'sub'));
-      const kind = msKind(m), state = el('span', undefined, 'ms-state ' + kind); state.append(el('i', undefined, 'dot'), document.createTextNode(t({done:'msDone', closable:'msClosable', active:'msActive', planned:'msPlanned'}[kind])));
-      const progress = el('div', undefined, 'ms-progress'), meter = el('div', undefined, 'meter' + (kind === 'done' || kind === 'closable' ? ' done' : '')), fill = el('i'); fill.style.width = m.counts.completion + '%'; meter.append(fill);
-      progress.append(meter, el('span', num(m.counts.closed) + '/' + num(m.counts.total) + ' · ' + m.counts.completion + ' %'));
+      cell.append(name, el('span', m.id, 'sub'));
+      const state = el('span', undefined, 'ms-state ' + kind); state.append(el('i', undefined, 'dot'), document.createTextNode(t({done:'msDone', closable:'msClosable', active:'msActive', planned:'msPlanned'}[kind])));
       const open = el('td', num(m.counts.active), 'num'); const extra = [m.counts.in_progress ? num(m.counts.in_progress) + ' ' + t('inProgressShort') : '', m.counts.blocked ? num(m.counts.blocked) + ' ' + t('blockedShort') : ''].filter(Boolean).join(' · ');
       if (extra) open.append(el('span', extra, 'sub' + (m.counts.blocked ? ' danger-text' : '')));
-      const phaseCell = el('td', m.central || '—'); if (m.central && labelFor('phases', m.central)) phaseCell.append(el('span', labelFor('phases', m.central), 'sub'));
-      const stateCell = el('td'); stateCell.append(state); const progressCell = el('td'); progressCell.append(progress);
-      row.append(cell, phaseCell, stateCell, progressCell, open);
+      const stateCell = el('td'); stateCell.append(state);
+      row.append(el('td', num(++order), 'num'), el('td', m.central || '—', 'sub-cell'), el('td', m.repo), cell, stateCell, el('td', calDate(m.startedAt), 'ms-date'), el('td', calDate(m.closedAt), 'ms-date'),
+        durationCell(spans.get(m.id), scale, kind === 'done' || kind === 'closable' ? 'done' : 'active'), progressCell(m.counts.closed, m.counts.total, m.counts.completion, kind === 'done' || kind === 'closable'), open);
       row.addEventListener('click', () => openIssue({id:m.id, title:m.title}, m.catalog)); body.append(row);
     });
     list.append(tbl);
@@ -818,6 +849,26 @@ export const dashboardScript = String.raw`
   $('task-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadTasks(), 300); }); $('task-status').addEventListener('change', () => loadTasks()); $('more-tasks').addEventListener('click', () => loadTasks(true));
   window.addEventListener('hashchange', route);
   let resizeTimer; if (window.ResizeObserver) new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (view === 'metrics' && focus) { drawFlow(); drawBacklog(); } }, 120); }).observe($('main'));
+  // ---------- Connect an agent: the one address an MCP client needs, with where each client takes it ----------
+  // The store's configured address (PUBLIC_ORIGIN), the one its sign-in and resource answer to; the page's own origin otherwise.
+  const mcpUrl = document.body.dataset.mcp || location.origin + '/mcp';
+  const commands = {
+    claudecode: 'claude mcp add --transport http cf-beads ' + mcpUrl,
+    codex: 'codex mcp add cf-beads --url ' + mcpUrl,
+    cursor: JSON.stringify({mcpServers:{'cf-beads':{url:mcpUrl}}}),
+    vscode: "code --add-mcp '" + JSON.stringify({name:'cf-beads', type:'http', url:mcpUrl}) + "'",
+  };
+  $('connect-url').value = mcpUrl;
+  Object.entries(commands).forEach(([id, text]) => { const node = $('connect-cmd-' + id); node.textContent = text; node.hidden = false; });
+  const openConnect = () => { $('connect-copied').textContent = ''; $('connect-dialog').showModal(); $('connect-dialog').scrollTop = 0; };
+  $('connect-open').addEventListener('click', openConnect);
+  $('close-connect').addEventListener('click', () => $('connect-dialog').close());
+  $('connect-url').addEventListener('focus', () => $('connect-url').select());
+  $('connect-copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(mcpUrl); $('connect-copied').textContent = t('connectCopied'); }
+    catch { $('connect-url').select(); $('connect-copied').textContent = t('connectCopyFailed'); }
+  });
+  if (location.hash === '#connect') openConnect();
   localize(); route(); loadOverview(); loadFocus(false); loadState(false);
 })();
 `;

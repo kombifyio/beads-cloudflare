@@ -25,6 +25,8 @@ export type Principal = {
   trackers?: string[] | null;
 } & (
   | { kind: "key"; credentialExpiresAt: string | null }
+  /** A Worker that embeds the engine verified this caller itself (src/engine.ts); it always names its trackers. */
+  | { kind: "host"; credentialExpiresAt?: never }
   | { kind?: "admin-token"; credentialExpiresAt?: never }
 );
 

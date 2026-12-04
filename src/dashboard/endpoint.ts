@@ -1,6 +1,8 @@
-import { scopeRefusal, type ApiContext } from '../auth/provider';
+import type { ApiContext } from '../auth/provider';
+import { scopeRefusal } from '../auth/request';
 import { trackerAllowed, type Principal } from '../auth/scopes';
-import { handleTracker, storeFor } from '../http/endpoint';
+import { handleTracker } from '../http/endpoint';
+import { operatorHost, storeFor } from '../store';
 import { readStore } from '../portfolio/read';
 import { projectFocus } from './focus';
 import { portfolioCatalog } from './catalog';
@@ -29,7 +31,7 @@ const json = (body: unknown, status = 200) => Response.json(body,{status,headers
 
 export function nativeReader(env: Env, ctx: ApiContext): TrackerRead {
   return async (tracker, path) => {
-    const response = await handleTracker(new Request(`${env.PUBLIC_ORIGIN}/t/${encodeURIComponent(tracker)}/v0/beads/${path}`),env,ctx);
+    const response = await handleTracker(new Request(`${env.PUBLIC_ORIGIN}/t/${encodeURIComponent(tracker)}/v0/beads/${path}`),operatorHost(env),ctx);
     if (!response.ok) throw new Error(`tracker read refused (${response.status})`);
     return response.json();
   };

@@ -464,8 +464,10 @@ export function upsertMarkedBlock(text, block) {
 }
 
 /** The stdio MCP server entry: the CLI bridges stdio to the store's /mcp with the credential bd uses. */
-export function mcpCommand(version, base, platform = process.platform) {
+export function mcpCommand(version, base, platform = process.platform, { tracker, githubRepository } = {}) {
   const args = ["-y", `beads-cloudflare@${version}`, "mcp", "--store", base];
+  if (tracker) args.push("--tracker", tracker);
+  if (githubRepository) args.push("--github-repository", githubRepository);
   // On Windows npx is npx.cmd, which agents can start only through cmd.exe.
   return platform === "win32" ? { command: "cmd", args: ["/c", "npx", ...args] } : { command: "npx", args };
 }
@@ -481,7 +483,10 @@ export function withClaudeMcp(text, entry) {
     }
     if (!document || typeof document !== "object" || Array.isArray(document)) return { problem: ".mcp.json is not a JSON object; it was left unchanged" };
   }
-  const servers = document.mcpServers && typeof document.mcpServers === "object" ? document.mcpServers : {};
+  if (document.mcpServers !== undefined && (!document.mcpServers || typeof document.mcpServers !== "object" || Array.isArray(document.mcpServers))) {
+    return { problem: ".mcp.json mcpServers is not a JSON object; it was left unchanged" };
+  }
+  const servers = document.mcpServers ?? {};
   return { document: { ...document, mcpServers: { ...servers, beads: { type: "stdio", ...entry } } } };
 }
 
@@ -496,9 +501,10 @@ export function withCodexMcp(text, entry) {
   const lines = String(text ?? "").split(/\r?\n/);
   const out = [];
   let skipping = false;
+  const isBeadsHeader = (header) => /^(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*(?:beads|"beads"|'beads')(?:\s*\..+)?$/.test(header);
   for (const line of lines) {
     const header = /^\s*\[([^\]]+)\]\s*(#.*)?$/.exec(line)?.[1]?.trim();
-    if (header !== undefined) skipping = header === "mcp_servers.beads" || header.startsWith("mcp_servers.beads.");
+    if (header !== undefined) skipping = isBeadsHeader(header);
     if (!skipping) out.push(line);
   }
   const kept = out.join("\n").replace(/\s*$/, "");

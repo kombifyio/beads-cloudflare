@@ -139,10 +139,19 @@ func resolve(beadsDir string) (base, tracker, token, actor string, err error) {
 			return "", "", "", "", err
 		}
 	}
+	var githubErr error
 	if token == "" && githubRepository != "" {
-		token, err = githubCredential(base, githubRepository, tracker)
-		if err != nil {
-			return "", "", "", "", err
+		token, githubErr = githubCredential(base, githubRepository, tracker)
+	}
+	if token == "" {
+		oauthToken, oauthErr := oauthCredentialFromFile(base)
+		if oauthErr != nil {
+			return "", "", "", "", oauthErr
+		}
+		if oauthToken != "" {
+			token = oauthToken
+		} else if githubErr != nil {
+			return "", "", "", "", githubErr
 		}
 	}
 	if token == "" {
@@ -189,11 +198,54 @@ func credentialFromFile(base string) (string, error) {
 	want := strings.TrimRight(base, "/")
 	for key, entry := range byBase {
 		if strings.TrimRight(key, "/") == want {
-			if entry.ExpiresAt != "" && !freshGithubCredential(entry.Token, entry.ExpiresAt) {
-				return "", nil
+			if entry.Token == "" || (entry.ExpiresAt != "" && !freshGithubCredential(entry.Token, entry.ExpiresAt)) {
+				continue
 			}
 			return entry.Token, nil
 		}
+	}
+	return "", nil
+}
+
+// oauthCredentialFromFile reads an unexpired OAuth access token stored for one
+// base URL under credentials.json -> [base].oauth. It never rotates refresh tokens.
+func oauthCredentialFromFile(base string) (string, error) {
+	path := credentialPath()
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", nil
+	}
+	if err := checkCredentialPermissions(path, info); err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%s: read %s: %w", Name, path, err)
+	}
+	var byBase map[string]struct {
+		OAuth *struct {
+			AccessToken string `json:"access_token"`
+			Token       string `json:"token"`
+			ExpiresAt   string `json:"expires_at"`
+		} `json:"oauth"`
+	}
+	if err := json.Unmarshal(raw, &byBase); err != nil {
+		return "", fmt.Errorf("%s: %s is not valid JSON: %w", Name, path, err)
+	}
+	want := strings.ToLower(strings.TrimRight(base, "/"))
+	for key, entry := range byBase {
+		if strings.ToLower(strings.TrimRight(key, "/")) != want || entry.OAuth == nil {
+			continue
+		}
+		tok := entry.OAuth.AccessToken
+		if tok == "" {
+			tok = entry.OAuth.Token
+		}
+		// OAuth access tokens always carry an explicit expires_at; fail closed when missing or expired.
+		if tok == "" || entry.OAuth.ExpiresAt == "" || !freshGithubCredential(tok, entry.OAuth.ExpiresAt) {
+			continue
+		}
+		return tok, nil
 	}
 	return "", nil
 }

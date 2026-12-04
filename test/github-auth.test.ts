@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
-import { reset, runInDurableObject } from "cloudflare:test";
+import { createExecutionContext, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import worker from "../src/index";
 import { mergeReason, type MergeProof } from "../src/auth/merge-close";
 import { call } from "./helpers";
 import { parseKey, reusableKey } from "../src/tracker/keys";
@@ -17,6 +18,9 @@ const repository = "example/project";
 const githubToken = "github-user-test-token";
 let githubBearer = githubToken;
 const configured = JSON.stringify({ [repository]: { trackers: ["github"] } });
+// The merge closer binding the mint reads: a permit names a repository of this owner, in its canonical casing.
+const permitCloser = JSON.stringify({ repository, workflow_ref: "merge.yml", repository_owner_id: "2468" });
+const permitBindings = (mapping = configured): Partial<Env> => ({ GITHUB_REPOSITORIES: mapping, GITHUB_MERGE_CLOSER: permitCloser });
 
 const replies: { origin: string; path: string; status: number; body: unknown; headers?: Record<string, string> }[] = [];
 // Current pool runs the handler and outbound fetch in this workerd isolate; Vitest mocks are supported.
@@ -54,6 +58,14 @@ function githubPermission(push = true, fullName = repository, count = 1) {
 
 function githubUser(count = 1) {
   upstream("/user", { id: 1234 }, 200, undefined, count);
+}
+
+/** One holder-permit mint against a deployment whose repository policy is the one the mint reads. */
+async function mintPermit(token: string, tracker: string, id: string, body: object, bindings: Partial<Env>) {
+  const response = await worker.fetch(new Request(`https://beads.test/t/${tracker}/v0/beads/issues/${id}:mergePermit`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }), { ...env, ...bindings } as Env, createExecutionContext());
+  return { status: response.status, body: await response.json() as { permit?: string; code?: string; param?: string; reason?: string; detail?: string; status?: number } };
 }
 
 // Sensitive boundary: external repository authority must grant only its mapped tracker and scopes.
@@ -464,12 +476,12 @@ async function memberPermit() {
   const created = await call("POST", "/t/github/v0/beads/issues", holder.token, { title: "merge member", issue_type: "task", actor: "implementation" });
   const id = String(created.body.id);
   expect((await call("POST", `/t/github/v0/beads/issues/${id}:claim`, holder.token, { actor: "implementation" })).status).toBe(200);
-  const request = { repository: "example/product", head: "b".repeat(40), worker: "implementation" };
+  const request = { repository, head: "b".repeat(40), worker: "implementation" };
   githubPermission(); upstream("/user", { id: 9999 });
   const foreign = await (await exchange()).json() as { token: string };
-  expect((await call("POST", `/t/github/v0/beads/issues/${id}:mergePermit`, foreign.token, request)).status).toBe(400);
-  expect((await call("POST", `/t/github/v0/beads/issues/${id}:mergePermit`, holder.token, { ...request, worker: "different-worker" })).status).toBe(400);
-  const granted = await call("POST", `/t/github/v0/beads/issues/${id}:mergePermit`, holder.token, request);
+  expect((await mintPermit(foreign.token, "github", id, request, permitBindings())).status).toBe(400);
+  expect((await mintPermit(holder.token, "github", id, { ...request, worker: "different-worker" }, permitBindings())).status).toBe(400);
+  const granted = await mintPermit(holder.token, "github", id, request, permitBindings());
   expect(granted.status).toBe(200);
   const proof: MergeProof = { repository: request.repository, tracker_repository: repository, tracker: "github", id,
     head: request.head, commit: "c".repeat(40), member: 42, permit: String(granted.body.permit) };
@@ -531,12 +543,73 @@ it("denies wrong workflow source, owner, run, ref, grant route and modified or c
   expect((await exchange(undefined, mergeMapping, await oidcToken(mergeClaims))).status).toBe(403);
   for (const modified of [{ ...proof, head: "d".repeat(40) }, { ...proof, id: "other-id" },
     { ...proof, tracker: "product" }, { ...proof, tracker_repository: "example/product" },
-    { ...proof, permit: proof.permit.replace(/.$/, "x") }]) expect((await mergeExchange(modified)).status).toBe(403);
+    { ...proof, permit: proof.permit.replace(/.$/, "x") }]) expect((await mergeExchange(modified)).status).toBe(409);
   const response = await mergeExchange();
   expect(response.status).toBe(200);
   const preflight = await response.json() as { token: string };
   expect((await call("GET", "/t/github/v0/beads/context", preflight.token)).status).toBe(200);
   expect((await call("POST", `/t/github/v0/beads/issues/${proof.id}:close`, preflight.token, {})).status).toBe(403);
+});
+
+// A permit names a canonical batch repository. A lowercased remote slug is refused at mint, before a close can retry it.
+it("mints a permit for a canonical batch repository, refusing a lowercase slug or an unknown repository", async () => {
+  const canonical = "Example/Project";
+  const member = "Example/Product";
+  const mapping = JSON.stringify({ [canonical]: { trackers: ["github"] }, [member]: { trackers: ["product"] } });
+  const closer = JSON.stringify({ repository: canonical, workflow_ref: "merge.yml", repository_owner_id: "2468" });
+  upstream(`/repos/${canonical}`, { full_name: canonical, permissions: { push: true } });
+  githubUser();
+  const holder = await (await exchange({ repository: canonical, tracker: "github" }, mapping)).json() as { token: string };
+  const created = await call("POST", "/t/github/v0/beads/issues", holder.token, { title: "canonical repository", issue_type: "task", actor: "implementation" });
+  const id = String(created.body.id);
+  const mint = (named: string) => mintPermit(holder.token, "github", id, { repository: named, head: "b".repeat(40), worker: "implementation" },
+    { GITHUB_REPOSITORIES: mapping, GITHUB_MERGE_CLOSER: closer });
+  expect((await mint(canonical)).status).toBe(200);
+  expect((await mint(member)).status, "another batch repository is canonical too, though it maps another tracker").toBe(200);
+  for (const slug of [canonical.toLowerCase(), member.toLowerCase(), "Example/Unknown", "example/Other"]) {
+    const refused = await mint(slug);
+    expect(refused.status, `${slug} minted a permit`).toBe(400);
+    expect(refused.body).toMatchObject({ code: "invalid_argument", param: "repository", reason: "not_canonical_repository" });
+    expect(String(refused.body.detail)).toContain(canonical);
+  }
+  expect((await mint(canonical)).status, "a refused mint changes nothing").toBe(200);
+});
+
+it("admits a cross-tracker member whose permit names its own repository, and closes it", async () => {
+  githubPermission(); githubUser();
+  const holder = await (await exchange()).json() as { token: string };
+  const created = await call("POST", "/t/github/v0/beads/issues", holder.token, { title: "cross-tracker member", issue_type: "task", actor: "implementation" });
+  const id = String(created.body.id);
+  expect((await call("POST", `/t/github/v0/beads/issues/${id}:claim`, holder.token, { actor: "implementation" })).status).toBe(200);
+  const head = "b".repeat(40);
+  const granted = await mintPermit(holder.token, "github", id, { repository: "example/product", head, worker: "implementation" },
+    permitBindings(mergeMapping));
+  expect(granted.status, JSON.stringify(granted.body)).toBe(200);
+  const proof: MergeProof = { repository: "example/product", tracker_repository: repository, tracker: "github", id, head,
+    commit: "c".repeat(40), member: 42, permit: String(granted.body.permit) };
+  // The signing keys may already be cached by an earlier test. An uncached run reads this set once.
+  await oidcToken(mergeClaims);
+  upstream("/.well-known/jwks", { keys: [{ ...publicJwk, kid: "test-signing-key", alg: "RS256", use: "sig" }] }, 200, undefined, 1, "https://token.actions.githubusercontent.com");
+  const response = await mergeExchange(proof);
+  if (replies[0]?.path === "/.well-known/jwks") replies.shift();
+  const answer = await response.json() as { token?: string };
+  expect(response.status, JSON.stringify(answer)).toBe(200);
+  const token = String(answer.token);
+  const issue = await call("GET", `/t/github/v0/beads/issues/${id}`, holder.token);
+  const closed = await call("POST", `/t/github/v0/beads/issues/${id}:close`, token,
+    { actor: "merge-closer", reason: mergeReason(proof), expected_version: issue.body.revision, x_merge_proof: proof });
+  expect(closed.status, JSON.stringify(closed.body)).toBe(200);
+  expect((await call("GET", `/t/github/v0/beads/issues/${id}`, holder.token)).body.status).toBe("closed");
+});
+
+it("refuses a permitted ancestor head, naming head", async () => {
+  const { holder, proof } = await memberPermit();
+  const earlier = "a".repeat(40);
+  const granted = await mintPermit(holder, "github", proof.id, { repository: proof.repository, head: earlier, worker: "implementation" }, permitBindings());
+  expect(granted.status).toBe(200);
+  const refused = await mergeExchange({ ...proof, permit: String(granted.body.permit) });
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: "merge_proof_refused", param: "head", status: 409, detail: expect.stringMatching(/earlier permitted head is not accepted/) });
 });
 
 it("retains a new independent implementation claim after an old member holder delegated closure", async () => {
@@ -551,6 +624,54 @@ it("retains a new independent implementation claim after an old member holder de
     { actor: "merge-closer", reason: mergeReason(proof), expected_version: before.body.revision, x_merge_proof: proof })).status).toBe(409);
   const after = await call("GET", `/t/github/v0/beads/issues/${proof.id}`, holder);
   expect(after.body).toEqual(before.body);
+});
+
+async function unclaimedPermit() {
+  githubPermission(); githubUser();
+  const holder = await (await exchange()).json() as { token: string };
+  const created = await call("POST", "/t/github/v0/beads/issues", holder.token, { title: "unclaimed merge member", issue_type: "task", actor: "implementation" });
+  const id = String(created.body.id);
+  const granted = await mintPermit(holder.token, "github", id, { repository, head: "b".repeat(40), worker: "implementation" }, permitBindings());
+  expect(granted.status).toBe(200);
+  const proof: MergeProof = { repository, tracker_repository: repository, tracker: "github", id,
+    head: "b".repeat(40), commit: "c".repeat(40), member: 43, permit: String(granted.body.permit) };
+  const { token } = await (await mergeExchange(proof)).json() as { token: string };
+  const close = async () => {
+    const issue = await call("GET", `/t/github/v0/beads/issues/${id}`, holder.token);
+    return call("POST", `/t/github/v0/beads/issues/${id}:close`, token, { actor: "merge-closer", reason: mergeReason(proof), expected_version: issue.body.revision, x_merge_proof: proof });
+  };
+  return { holder: holder.token, id, close };
+}
+
+it("closes an unclaimed member whose entry was written after the permit was issued, and refuses a stale generation", async () => {
+  const stale = await unclaimedPermit();
+  // A note written after publishing moves the revision, not the claim generation.
+  expect((await call("PATCH", `/t/github/v0/beads/issues/${stale.id}`, stale.holder, { actor: "other-writer", patch: { notes: "written after the permit" } })).status).toBe(200);
+  const accepted = await stale.close();
+  expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+  expect((await call("GET", `/t/github/v0/beads/issues/${stale.id}`, stale.holder)).body.status).toBe("closed");
+  // Another session's claim moves the generation: its merge cannot take the entry.
+  const taken = await unclaimedPermit();
+  expect((await call("POST", `/t/github/v0/beads/issues/${taken.id}:claim`, taken.holder, { actor: "independent-implementation" })).status).toBe(200);
+  expect((await taken.close()).status).toBe(409);
+  expect((await call("GET", `/t/github/v0/beads/issues/${taken.id}`, taken.holder)).body.status).not.toBe("closed");
+  // An ordinary close and reopen moves neither the fence nor a note's revision pin: the entry state itself stales the permit.
+  const reopened = await unclaimedPermit();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect((await call("POST", `/t/github/v0/beads/issues/${reopened.id}:close`, reopened.holder, { actor: "other-session", reason: "done elsewhere" })).status).toBe(200);
+  expect((await call("POST", `/t/github/v0/beads/issues/${reopened.id}:reopen`, reopened.holder, { actor: "other-session" })).status).toBe(200);
+  expect((await reopened.close()).status).toBe(409);
+  expect((await call("GET", `/t/github/v0/beads/issues/${reopened.id}`, reopened.holder)).body.status).toBe("open");
+});
+
+it("refuses a permit after its holder released the claim", async () => {
+  const { holder, proof } = await memberPermit();
+  const { token } = await (await mergeExchange(proof)).json() as { token: string };
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect((await call("POST", `/t/github/v0/beads/issues/${proof.id}:release`, holder, { actor: "implementation" })).status).toBe(200);
+  const before = await call("GET", `/t/github/v0/beads/issues/${proof.id}`, holder);
+  expect((await call("POST", `/t/github/v0/beads/issues/${proof.id}:close`, token,
+    { actor: "merge-closer", reason: mergeReason(proof), expected_version: before.body.revision, x_merge_proof: proof })).status).toBe(409);
 });
 
 it("separates exact workflow mutation grants from readers and never grants import or another tracker", async () => {

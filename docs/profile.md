@@ -624,11 +624,13 @@ idempotency receipts. Logical snapshot v1/v2 excludes these plans/results, the i
 
 `POST /t/{tracker}/v0/beads/issues/{id}:mergePermit` requires ordinary write authority and
 the current verified holder's worker for a live lease. It signs a seven-day permit for the
-exact published repository/head and issue/fence; it changes no issue or claim.
+exact published repository/head and issue/fence; it changes no issue or claim. The repository must be a canonical configured repository (a `GITHUB_REPOSITORIES` key owned like the configured merge closer, sent as the pull request's own repository id). Any other spelling is `invalid_argument`/`repository` and issues no permit.
+A proof whose permit disagrees on head, repository, tracker, id or expiry, or whose signature does not verify, is `409 merge_proof_refused` with `param` naming that field. Head equality is the rule, so an earlier permitted head is not accepted.
 The separate main-source-bound GitHub merge exchange binds a thirty-minute
 `beads:merge-close` key to one proof digest. Only `issues/{id}:close` accepts that scope,
 requires the signed permit and current revision, and records the member's merged source SHA.
-It cannot force blockers, children, release or another implementation claim. An unclaimed
-permit also requires the original issue revision. A delegated close advances the fence,
-so a reopened issue cannot reuse it. Missing permits fail closed. Ordinary closes keep their
+It cannot force blockers, children, release or another implementation claim. The permit binds the
+claim generation (fence), not the issue revision: a note, comment or label written after it was issued
+does not stale it, while a new claim, a release, a lapsed lease or a delegated close does. A delegated close
+advances the fence, so a reopened issue cannot reuse it. Missing permits fail closed. Ordinary closes keep their
 normal claim protection. Deployment and next scheduled-slot confirmation are later acceptance.

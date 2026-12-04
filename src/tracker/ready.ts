@@ -1,7 +1,7 @@
 // The ready-work rule, ported from upstream Beads v1.3.1 (see docs/semantics.md for the citations).
 // One SQL statement per request: a blocked closure over the dependency graph, then the candidate filter.
 import { METADATA_KEY } from "./body";
-import { DEFAULT_EXCLUDED_TYPES, all, issuesWithCounts, one, type IssueRow, type IssueWithCounts } from "./model";
+import { DEFAULT_EXCLUDED_TYPES, all, issuesWithCounts, type IssueRow, type IssueWithCounts } from "./model";
 import { invalid } from "./problem";
 import { compileLabelRegex, labelMatches } from "./safe-regex";
 import { activeCustomStatuses, loadVocab } from "./vocab";

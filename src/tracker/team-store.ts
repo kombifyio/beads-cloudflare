@@ -83,15 +83,21 @@ const badTracker = () =>
 const RECEIPT_TTL_MS = 7 * 24 * 3600_000;
 const PRUNE_EVERY_MS = 3600_000;
 
-export class TeamStore extends DurableObject<Env> {
+// The object reads no binding, so a Worker that embeds the engine can bind it under its own namespace.
+export class TeamStore extends DurableObject {
   private readonly sql: SqlStorage;
   private lastPrune = 0;
   private lastExchangePrune = 0;
   private readonly meter = new HealthMeter();
 
-  constructor(ctx: DurableObjectState, env: Env) {
+  constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.initialize();
+  }
+
+  /** Creates or upgrades the schema; run at activation and again after a purge. */
+  private initialize(): void {
     this.sql.exec(SCHEMA);
     this.sql.exec(WRITE_SETTLEMENT_SCHEMA);
     // SCHEMA only creates missing tables; an object that predates a new column
@@ -107,6 +113,21 @@ export class TeamStore extends DurableObject<Env> {
     } catch (e) {
       console.error(JSON.stringify({ event: "claims_migration_failed", error: e instanceof Error ? e.message : String(e) }));
     }
+  }
+
+  /**
+   * Erases this object's whole database at once (every tracker, issue, comment, event, memory, setting, key and
+   * receipt; `deleteAll()` is atomic on SQLite storage) and leaves an empty store with only its schema. The reply
+   * counts what is left, read back after the erase. Reached only through RPC from the Worker that holds the binding:
+   * no HTTP or MCP route calls it (the engine's `purgeStore`).
+   */
+  async purge(): Promise<{ issues: number; events: number; comments: number; memories: number }> {
+    await this.ctx.storage.deleteAll();
+    this.lastPrune = 0;
+    this.lastExchangePrune = 0;
+    this.initialize();
+    const count = (table: string) => this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one().n;
+    return { issues: count("issues"), events: count("events"), comments: count("comments"), memories: count("memories") };
   }
 
   /**

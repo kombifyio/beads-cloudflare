@@ -8,7 +8,8 @@
 import { z } from "zod";
 import type { ApiContext } from "../auth/provider";
 import { SCOPE_IMPORT, SCOPE_READ, SCOPE_WRITE } from "../auth/scopes";
-import { handleTracker, storeFor } from "../http/endpoint";
+import { handleTracker } from "../http/endpoint";
+import { operatorHost, storeFor } from "../store";
 import { archiveSnapshot, classifySnapshotKey, SnapshotChangedError, SNAPSHOT_FORMAT, SNAPSHOT_FORMAT_V2, SNAPSHOT_MAX_BYTES, type SnapshotRequest } from "./snapshot-core.mjs";
 import { isObject, isTrackerId } from "./util";
 import { isEphemeralBackupTracker } from "./backup-lifecycle";
@@ -149,7 +150,7 @@ async function jsonBody(response: Response): Promise<unknown> {
 export function backupReader(env: Env): SnapshotRequest {
   const ctx = { props: { sub: "store-backup", email: "store-backup", name: "Scheduled backup" }, auth: { scope: [SCOPE_READ, SCOPE_WRITE, SCOPE_IMPORT] } } as unknown as ApiContext;
   return async (tracker, suffix) => {
-    const response = await handleTracker(new Request(`${env.PUBLIC_ORIGIN}/t/${encodeURIComponent(tracker)}/v0/beads${suffix}`, { method: "GET" }), env, ctx);
+    const response = await handleTracker(new Request(`${env.PUBLIC_ORIGIN}/t/${encodeURIComponent(tracker)}/v0/beads${suffix}`, { method: "GET" }), operatorHost(env), ctx);
     if (!response.ok) { await response.body?.cancel(); throw new Error(`tracker read refused (${response.status})`); }
     const body = await jsonBody(response);
     if (suffix === "/context" && env.CF_VERSION_METADATA) {

@@ -86,10 +86,11 @@ export function resultOf(out: Out): CallToolResult {
 }
 
 export const WRITE_TOOLS = new Set([
-  "bead_operation_create", "bead_operation_advance",
+  "bead_operation_list", "bead_operation_inspect", "bead_operation_create", "bead_operation_advance",
   "bead_create", "bead_update", "bead_close", "bead_reopen", "bead_claim", "bead_claim_next", "bead_release",
   "bead_comment_add", "bead_dependency_add", "bead_dependency_remove", "memory_put", "memory_forget",
 ]);
+const NON_IDEMPOTENT_RAW = new Set(["bead_create", "bead_comment_add", "bead_claim_next"]);
 
 export const dropUndefined = (o: Json): Json => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
@@ -105,8 +106,13 @@ export function buildServer(deps: ToolDeps): McpServer {
         const a = args as z.infer<z.ZodObject<S>> & { tracker: string };
         if ((op === "inspectOperation" || op === "listOperations") && !deps.canWrite) return SCOPE_ERROR;
         if (!trackerAllowed(deps.principal, a.tracker)) return resultOf(forbiddenTracker(a.tracker));
-        if (op === "context") return resultOf({ status: 200, body: { ...await deps.store.contextOf(a.tracker), x_identity: inspectIdentity(deps.principal, deps.agent) } });
-        return resultOf(await deps.store.read(op, { tracker: a.tracker, principal: deps.principal, agent: deps.agent, ...map(a) }));
+        try {
+          if (op === "context") return resultOf({ status: 200, body: { ...await deps.store.contextOf(a.tracker), x_identity: inspectIdentity(deps.principal, deps.agent) } });
+          return resultOf(await deps.store.read(op, { tracker: a.tracker, principal: deps.principal, agent: deps.agent, ...map(a) }));
+        } catch (error) {
+          console.error("mcp read failed", name, error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+          return resultOf({ status: 503, body: { code: "store_unavailable", detail: "the tracker store did not answer this read; retry safely" } });
+        }
       },
     );
   };
@@ -114,7 +120,7 @@ export function buildServer(deps: ToolDeps): McpServer {
   const write = <S extends z.ZodRawShape>(name: string, description: string, shape: S, op: WriteOp, map: (a: z.infer<z.ZodObject<S>>) => Partial<Call>) => {
     server.registerTool(
       name,
-      { description, inputSchema: z.object({ tracker, ...shape, mutation_id: mutationId, worker_actor: workerActor }), annotations: { readOnlyHint: false, idempotentHint: true } },
+      { description, inputSchema: z.object({ tracker, ...shape, mutation_id: mutationId, worker_actor: workerActor }), annotations: { readOnlyHint: false, idempotentHint: !NON_IDEMPOTENT_RAW.has(name) } },
       async (args) => {
         if (!deps.canWrite) return SCOPE_ERROR;
         if (!trackerAllowed(deps.principal, (args as { tracker: string }).tracker)) return resultOf(forbiddenTracker((args as { tracker: string }).tracker));
@@ -124,7 +130,13 @@ export function buildServer(deps: ToolDeps): McpServer {
           // The request hash covers the tool and its arguments but not the mutation id itself.
           call.idem = { key: `mcp:${mutation_id}`, hash: await sha256Hex(canonicalJson({ tool: name, tracker: t, args: rest, worker_actor })) };
         }
-        return resultOf(await deps.store.write(op, call));
+        try {
+          return resultOf(await deps.store.write(op, call));
+        } catch (error) {
+          console.error("mcp write failed", name, error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+          return resultOf({ status: 500, body: { code: "write_outcome_unknown", x_outcome: "unknown", mutation_id: mutation_id ?? null,
+            detail: "the store acknowledgement was lost; inspect the bead and operation before another mutation" } });
+        }
       },
     );
   };

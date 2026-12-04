@@ -1,14 +1,20 @@
 // MCP endpoint: a stateless handler per request, with the verified principal bound into its tools.
 import { createMcpHandler, hostHeaderValidationResponse, localhostAllowedHostnames } from "@modelcontextprotocol/server";
 import { insufficientScope } from "@cloudflare/workers-oauth-provider";
-import { storeFor } from "../http/endpoint";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { BodyLimitError, readBoundedBody } from "../http/body";
-import { scopeRefusal, type ApiContext } from "../auth/provider";
+import { scopeRefusal, type RequestAuth } from "../auth/request";
 import { effectiveScopes, SCOPE_READ, SCOPE_WRITE } from "../auth/scopes";
+import type { TeamStore } from "../tracker/team-store";
 import { agentHeader } from "../tracker/util";
-import { buildServer, WRITE_TOOLS } from "./tools";
+import { buildServer, WRITE_TOOLS, type ToolDeps } from "./tools";
 import { GOVERNED_WRITE_TOOLS, registerGoverned } from "./governed";
-import { registerPortfolio } from "./portfolio";
+
+/** Where an MCP request runs: the store object its tools address and any tools the host adds (read-only ones only). */
+export interface McpHost {
+  store: DurableObjectStub<TeamStore>;
+  extend?: (server: McpServer, deps: ToolDeps) => McpServer;
+}
 
 /** Browser transport policy; bearer verification remains the OAuth provider's responsibility. */
 function withCors(response: Response): Response {
@@ -36,7 +42,7 @@ async function writeToolsCalled(request: Request): Promise<boolean> {
   }
 }
 
-export async function handleMcp(request: Request, env: Env, ctx: ApiContext): Promise<Response> {
+export async function handleMcp(request: Request, host: McpHost, ctx: RequestAuth): Promise<Response> {
   const refused = scopeRefusal(ctx, false);
   if (refused) return withCors(refused);
   const url = new URL(request.url);
@@ -66,8 +72,9 @@ export async function handleMcp(request: Request, env: Env, ctx: ApiContext): Pr
   }
   const handler = createMcpHandler(
     () => {
-      const deps = { store: storeFor(env), principal: { ...ctx.props }, agent, canWrite };
-      return registerPortfolio(registerGoverned(buildServer(deps), deps), deps, env);
+      const deps: ToolDeps = { store: host.store, principal: { ...ctx.props }, agent, canWrite };
+      const server = registerGoverned(buildServer(deps), deps);
+      return host.extend ? host.extend(server, deps) : server;
     },
     {
       // SDK-owned modern handling and the WebStandardStreamableHTTPServerTransport

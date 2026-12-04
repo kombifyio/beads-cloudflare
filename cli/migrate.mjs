@@ -10,6 +10,9 @@ import { CLI_VERSION, NPX, Report, createKey, findOnPath, firstLine, foreignWork
 import { registerSecret } from "./output.mjs";
 import { recordedAdminToken } from "./keys.mjs";
 
+/** Counts a noun for a line: "1 issue", "2 issues", "1 memory", "2 memories". */
+const counted = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
 /** Counts what an export holds: issue ids, memories and the most common id prefix. */
 export function readExport(text) {
   const ids = [];
@@ -108,7 +111,7 @@ export async function migrateCommand(flag, positional) {
     return report.finish("migrate");
   }
   const before = readExport(readFileSync(exportPath, "utf8"));
-  report.ok("export", `${before.ids.length} issues and ${before.memories} memories from ${source}${before.unreadable ? `; ${before.unreadable} unreadable lines are skipped` : ""}`);
+  report.ok("export", `${counted(before.ids.length, "issue")} and ${counted(before.memories, "memory", "memories")} from ${source}${before.unreadable ? `; ${before.unreadable} unreadable lines are skipped` : ""}`);
 
   // The tracker: --tracker, else the old id prefix, so new issues continue the same numbering scheme (prefix-xxxx).
   const tracker = flag.tracker ?? (before.prefix && !trackerProblem(deriveTrackerId(before.prefix)) ? deriveTrackerId(before.prefix) : undefined);
@@ -116,7 +119,7 @@ export async function migrateCommand(flag, positional) {
 
   if (dryRun) {
     report.would(`move .beads to .beads.backup-<time> (kept out of Git), with the export inside it`);
-    report.would(`join ${base}${tracker ? ` as tracker ${tracker}` : ""}, import the ${before.ids.length} issues with the installed bd and compare the counts`);
+    report.would(`join ${base}${tracker ? ` as tracker ${tracker}` : ""}, import the ${counted(before.ids.length, "issue")} with the installed bd and compare the counts`);
     rmSync(work, { recursive: true, force: true });
     return report.finish("migrate");
   }
@@ -211,10 +214,11 @@ export async function migrateCommand(flag, positional) {
   const present = new Set(stored.ids);
   const missing = before.ids.filter((id) => !present.has(id));
   if (missing.length || stored.memories < before.memories) {
-    report.fail("compare", `${before.ids.length - missing.length} of ${before.ids.length} issues and ${Math.min(stored.memories, before.memories)} of ${before.memories} memories are in tracker ${out.tracker}${missing.length ? `; missing: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? " ..." : ""}` : ""}`, [`the export is kept: ${exportFile}`, `import it again: cd ${dir} && bd import ${exportFile}`]);
+    report.fail("compare", `${before.ids.length - missing.length} of ${counted(before.ids.length, "issue")} and ${Math.min(stored.memories, before.memories)} of ${counted(before.memories, "memory", "memories")} are in tracker ${out.tracker}${missing.length ? `; missing: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? " ..." : ""}` : ""}`, [`the export is kept: ${exportFile}`, `import it again: cd ${dir} && bd import ${exportFile}`]);
     return report.finish("migrate");
   }
-  report.ok("compare", `all ${before.ids.length} issues and ${before.memories} memories are in tracker ${out.tracker} (the tracker holds ${stored.ids.length})`);
+  report.ok("compare", `all ${counted(before.ids.length, "issue")} and ${counted(before.memories, "memory", "memories")} are in tracker ${out.tracker} (the tracker holds ${stored.ids.length})`);
   report.note(`Commit .beads/metadata.json, .beads/cloudflare.json and .beads/.gitignore. The old workspace stays in ${backup}; delete it when you no longer need it.`);
+  report.note("The upstream files .beads/README.md, .beads/config.yaml and .beads/hooks/ are in the backup: remove them from Git in the same commit (git rm -r --cached --ignore-unmatch .beads/README.md .beads/config.yaml .beads/hooks), or a clone brings them back next to the store's files.");
   return report.finish("migrate", "beads-cloudflare: migrated. Use bd as usual.");
 }

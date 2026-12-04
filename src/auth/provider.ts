@@ -1,26 +1,20 @@
 import OAuthProvider, {
-  insufficientScope,
   type OAuthProviderOptions,
   type OAuthResourceContext,
 } from "@cloudflare/workers-oauth-provider";
 import { handleAdmin } from "../admin/endpoint";
 import { handleMcp } from "../mcp/endpoint";
+import { registerPortfolio } from "../mcp/portfolio";
 import { handleTracker } from "../http/endpoint";
 import { handlePortfolio } from "../dashboard/endpoint";
 import { handleActionablePortfolio } from "../portfolio/endpoint";
+import { operatorHost, storeFor } from "../store";
 import { resolveExternalToken } from "./external";
 import { authHandler } from "./handler";
-import { signedInTrackers } from "./github";
-import { effectiveScopes, SCOPE_IMPORT, SCOPE_READ, SCOPE_WRITE, SCOPES_SUPPORTED, type Principal } from "./scopes";
+import { mergeBatchRepositories, signedInTrackers } from "./github";
+import { SCOPE_READ, SCOPES_SUPPORTED, type Principal } from "./scopes";
 
 export type ApiContext = OAuthResourceContext<Principal>;
-
-/** Why a request is refused for scope: the step-up response of the library, or undefined when allowed. */
-export function scopeRefusal(ctx: ApiContext, needsWrite: boolean, needsImport = false): Response | undefined {
-  const needed = needsImport ? [SCOPE_READ, SCOPE_WRITE, SCOPE_IMPORT] : needsWrite ? [SCOPE_READ, SCOPE_WRITE] : [SCOPE_READ];
-  const held = effectiveScopes(ctx.props, ctx.auth.scope);
-  return needed.every((scope) => held.includes(scope)) ? undefined : insufficientScope(ctx.auth, needed);
-}
 
 /** OAuth grants carry no tracker list of their own; the repository policy bounds them (keys keep theirs). */
 export function withTrackerPolicy(env: Env, ctx: ApiContext): ApiContext {
@@ -39,8 +33,8 @@ export function providerOptions(env: Env): OAuthProviderOptions<Env> {
     apiHandlers: {
       "/portfolio/actionable": api(handleActionablePortfolio),
       "/portfolio/": api(handlePortfolio),
-      "/mcp": api(handleMcp),
-      "/t/": api(handleTracker),
+      "/mcp": api((request, e, ctx) => handleMcp(request, { store: storeFor(e), extend: (server, deps) => registerPortfolio(server, deps, e) }, ctx)),
+      "/t/": api((request, e, ctx) => handleTracker(request, { ...operatorHost(e), batchRepositories: () => mergeBatchRepositories(e) }, ctx)),
       "/admin/": { fetch: (request, e, ctx) => handleAdmin(request, e, ctx as unknown as ApiContext) },
     },
     defaultHandler: authHandler as unknown as ExportedHandler<Env>,

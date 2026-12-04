@@ -101,3 +101,47 @@ func TestUntrustedRepositoryCannotRouteAmbientCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestOAuthCredentialFromFile(t *testing.T) {
+	t.Setenv("BEADS_CLOUDFLARE_TOKEN", "")
+	t.Setenv("BEADS_CLOUDFLARE_BASE", "")
+	previousHost := githubHostEnvironment
+	t.Cleanup(func() { githubHostEnvironment = previousHost })
+	githubHostEnvironment = captureGithubHostEnv()
+	cfgDir := t.TempDir()
+	githubHostEnvironment.configDir = cfgDir
+	storeDir := filepath.Join(cfgDir, "beads-cloudflare")
+	if err := os.MkdirAll(storeDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	credFile := filepath.Join(storeDir, "credentials.json")
+	writeCreds := func(expires string) {
+		doc := map[string]any{
+			"https://beads.example": map[string]any{
+				"oauth": map[string]any{
+					"access_token": "oauth-live-token",
+					"expires_at":   expires,
+				},
+			},
+		}
+		raw, _ := json.Marshal(doc)
+		if err := os.WriteFile(credFile, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repoDir := t.TempDir()
+	cfgRaw, _ := json.Marshal(map[string]string{"base": "https://beads.example", "tracker": "project"})
+	if err := os.WriteFile(filepath.Join(repoDir, "cloudflare.json"), cfgRaw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeCreds("2099-01-01T00:00:00Z")
+	_, _, tok, _, err := resolve(repoDir)
+	if err != nil || tok != "oauth-live-token" {
+		t.Fatalf("expected fresh OAuth token, got tok=%q err=%v", tok, err)
+	}
+	writeCreds("2020-01-01T00:00:00Z")
+	_, _, tok, _, err = resolve(repoDir)
+	if err == nil || tok != "" {
+		t.Fatalf("expected expired OAuth token to be refused, got tok=%q err=%v", tok, err)
+	}
+}

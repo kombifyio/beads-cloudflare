@@ -1,5 +1,6 @@
 // Portable repository authorization. GitHub credentials never enter storage or error responses.
-import { respond, storeFor } from "../http/endpoint";
+import { respond } from "../http/endpoint";
+import { storeFor } from "../store";
 import { readBoundedBody } from "../http/body";
 import { SCOPE_IMPORT, SCOPE_READ, SCOPE_WRITE } from "./scopes";
 import { reusableKey } from "../tracker/keys";
@@ -149,6 +150,18 @@ function policies(raw: string, workflowGrants: string): Record<string, Repositor
  * MCP and API sign-in reach exactly the stores the credential exchange can issue for. An empty policy
  * leaves sign-in unrestricted (single-team installations); a malformed one denies every tracker.
  */
+/**
+ * Canonical repositories the merge batch closes for: `GITHUB_REPOSITORIES` keys owned like the configured merge closer.
+ * A permit names the member pull request's own repository in that casing, which need not be the entry's tracker.
+ * A missing closer or a spelling that is not a key yields no repository, so the mint refuses before it signs.
+ */
+export function mergeBatchRepositories(env: Env): readonly string[] {
+  let owner: string;
+  try { owner = mergeClosePolicy(env.GITHUB_MERGE_CLOSER ?? "").repository.split("/")[0]!; } catch { return []; }
+  const mapped = policies(env.GITHUB_REPOSITORIES || "{}", env.GITHUB_WORKFLOW_GRANTS ?? "");
+  return Object.keys(mapped).filter((repository) => repository.split("/")[0] === owner).sort();
+}
+
 export function signedInTrackers(env: Env): string[] | undefined {
   let mapped: Record<string, RepositoryPolicy>;
   try { mapped = policies(env.GITHUB_REPOSITORIES || "{}", env.GITHUB_WORKFLOW_GRANTS ?? ""); } catch { return []; }
@@ -401,7 +414,8 @@ export async function exchangeGithub(request: Request, env: Env): Promise<Respon
       const grant = mergeClosePolicy(env.GITHUB_MERGE_CLOSER ?? "");
       if (!caller?.oidc || grant.repository !== reader || caller.oidc.workflow_refs.includes(grant.workflow_ref) || token.split(".").length !== 3) throw refuse("forbidden", "A configured merge workflow identity is required.");
       const verified = body.merge_proof === undefined ? undefined : await verifyMergeProof(env.COOKIE_ENCRYPTION_KEY, body.merge_proof);
-      if (verified && (verified.proof.tracker_repository !== repository || verified.proof.tracker !== tracker)) throw refuse("forbidden", "Merge proof target does not match the requested repository and tracker.");
+      if (verified && verified.proof.tracker_repository !== repository) throw refuse("merge_proof_refused", "The merge proof was refused for its tracker_repository: it names another repository than the one this closure is requested for.", { param: "tracker_repository" });
+      if (verified && verified.proof.tracker !== tracker) throw refuse("merge_proof_refused", "The merge proof was refused for its tracker: it names another tracker than the one this closure is requested for.", { param: "tracker" });
       const identity = await oidcIdentity(token, reader, { repository_id: caller.oidc.repository_id,
         workflow_refs: [grant.workflow_ref] }, env.PUBLIC_ORIGIN, undefined, grant.repository_owner_id, false,
         `Only the workflow_ref of the GITHUB_MERGE_CLOSER binding is admitted here; change that binding (never the oidc workflow refs of the GITHUB_REPOSITORIES entry for ${shown(reader)}, which must not list the merge workflow)`);

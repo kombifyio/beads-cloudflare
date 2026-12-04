@@ -1,6 +1,6 @@
 {
   "name": "create-beads-cloudflare",
-  "version": "0.2.18",
+  "version": "0.2.21",
   "description": "npm create beads-cloudflare: set up a shared Beads tracker in your Cloudflare account.",
   "license": "MIT",
   "type": "module",

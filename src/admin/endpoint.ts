@@ -3,7 +3,8 @@
 // email is listed in ADMIN_EMAILS and whose token carries beads:write.
 import { effectiveScopes, SCOPE_WRITE } from "../auth/scopes";
 import type { ApiContext } from "../auth/provider";
-import { readBody, respond, storeFor } from "../http/endpoint";
+import { readBody, respond } from "../http/endpoint";
+import { storeFor } from "../store";
 import { backupSweepState, runBackupSweep } from "../tracker/backup";
 import { thresholdsFrom } from "../tracker/health";
 import { parseKeyRequest } from "../tracker/keys";

@@ -9,6 +9,88 @@ them under `## X.Y.Z (YYYY-MM-DD)`.
 
 ## Unreleased
 
+## 0.2.21 (2026-12-03)
+
+### Added
+
+- `beads-cloudflare doctor --mcp` probes `/.well-known/oauth-protected-resource/mcp` and `POST /mcp` readiness against the store, reporting missing OAuth scopes or unreachable MCP endpoints with concrete fixes.
+- Unified OAuth credential refresh and rotation (`cli/oauth.mjs`), shared by `beads-cloudflare mcp`, `cli/commands.mjs` and `scripts/login.mjs`, with per-origin cross-process locking, single-shot token rotation, and atomic credential updates that preserve unrelated entries.
+- Multi-tracker credential routing in `beads-cloudflare mcp` via `--workspace-root`, auto-injecting `mutation_id` for idempotent write tools and preserving per-tracker principal isolation across retries.
+- Go `bd` backend resolves stored OAuth credentials from `credentials.json` (in addition to static keys and GitHub exchange) and emits structured no-effect refusal markers (`[x_outcome=rejected x_mutation_applied=false code=...]`) so callers never have to infer refusal state from diagnostic text.
+
+### Changed
+
+- RFC 9728 OAuth protected-resource metadata is served at both `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` with `OPTIONS` CORS preflight, advertising `beads:read`, `beads:write` and `offline_access`, pre-checking `offline_access` on the consent page, and filtering approved scopes against `SCOPES_SUPPORTED`.
+- Governed MCP writes harden `beads_close` evidence closures with `require_open` (`precondition_failed` / `already_closed`), mark `bead_claim_next` non-idempotent, normalize titles and labels, and return explicit JSON-RPC error replies with `x_outcome: "unknown"` on uncertain transport or non-2xx pass-through failures.
+- `beads-cloudflare mcp` fixes multi-event SSE parsing, eliminates 401 refresh races, refuses mixed-tracker batches, isolates sessions per credential slot, and blocks redirects (`redirect: "error"`).
+- `beads-cloudflare agents` writes the configured tracker and GitHub repository into the generated MCP entry (`--tracker`, `--github-repository`), with atomic config writes and JSON/TOML validation.
+- Trusted merge closure requires a canonical configured repository key on `:mergePermit` (`invalid_argument` / `not_canonical_repository`) and returns `409 merge_proof_refused` with `param` naming the refused field (such as `head`, `repository`, `tracker`, `tracker_repository`, `id`, `expiry`, `signature`, `shape` or `permit`).
+- Updated Go toolchain and dependencies (`go 1.27.4`, `go.opentelemetry.io/otel v1.47.0`, `go.yaml.in/yaml/v3 v3.0.5`) and JavaScript lockfile security pins.
+
+## 0.2.20 (2026-11-19)
+
+### Added
+
+- `setup --sign-in` creates browser sign-in for hosted MCP connectors (claude.ai and other agent products) through
+  the Cloudflare API: it creates or reuses the Zero Trust organization, the One-time PIN login method, the reusable
+  Access policy `<worker> sign-in` (the `--admin-email` addresses, plus `--sign-in-email` addresses and
+  `--sign-in-domain` e-mail domains) and the SaaS OIDC application `<worker>` (redirect `<store>/callback`, scopes
+  `openid email profile`, PKCE), and deploys its issuer, client id and secret into the Worker. A second run changes
+  nothing; an existing hand-made application with the same redirect is reused. A login or token without Access
+  permission stops at `FAILED Access permission` with the permissions to add; the hand-made route with
+  `--access-issuer`, `--access-client-id` and `--access-client-secret` stays as the fallback. A successful setup with
+  sign-in prints the connector line (`<store>/mcp`, named `cf-beads`). README "Optional: browser sign-in" and
+  SETUP "Connector sign-in" describe it; the SETUP `FAILED` table has the `sign-in`, `Access permission`,
+  `Zero Trust`, Access object and `sign-in client` rows. `--no-sign-in` followed by `--sign-in` reuses the
+  application and the client the Worker still holds.
+- Dashboard: a **Connect an agent** button (also opened by `<store>/#connect`) shows the store's MCP address
+  `<store>/mcp` with a copy button and where claude.ai and Claude Desktop, ChatGPT, Claude Code, Codex, Cursor and
+  VS Code take it, in English and German.
+
+### Changed
+
+- The OAuth consent page names the app, the store, the trackers a signed-in person reaches (every tracker, or how
+  many the repository policy maps; names are not shown before sign-in) and what each permission allows, in English
+  or German by the browser language, before the Cloudflare Access sign-in. It also says to finish that sign-in within
+  5 minutes in the same tab: Access drops the link back to the store after that, and the sign-in ends on its App
+  Launcher page.
+- `/authorize` and `/oauth/token` accept the MCP endpoint `<store>/mcp` (the canonical MCP server URI) as the RFC 8707
+  resource indicator and map it to the store's resource, its origin, so clients that name the endpoint they were
+  given no longer fail with `invalid_target`. Token audiences are unchanged; any other path or origin stays refused.
+
+## 0.2.19 (2026-11-19)
+
+### Added
+
+- `purgeStore(store)` in `beads-cloudflare/engine`: a host erases everything one embedded store object holds in one
+  atomic step, with a readback that the store is empty, for its deletion and data-subject erasure.
+- `beads-cloudflare/engine`: another Worker can embed the store engine. It binds `TeamStore` under its own
+  namespace, addresses one object per name (`storeIn`, with an optional jurisdiction) and serves the tracker HTTP
+  contract and the MCP tools (`handleTrackerRequest`, `handleMcpRequest`) for a caller it verified itself, bound to
+  an explicit tracker list. A deployed store runs the same handlers. See [docs/engine.md](docs/engine.md).
+
+### Changed
+
+- Dashboard Projects view: one chronological table with a header row per phase (period, progress, open beads),
+  the columns order, phase, project, milestone, state, start, close, duration, progress and open beads, and a slim
+  bar per actual period. `/portfolio/milestones` reports each milestone's actual `startedAt` (earliest work start
+  below it) and `closedAt`; no planned dates. The phase tiles fold into the phase header rows, and closed
+  milestones show by default.
+- README and SETUP name the Worker flag `setup --name <worker>`, say which resources a store with another name
+  leaves behind in "Remove everything", and list every last line a command can end with (`ready`, `migrated`, the
+  bare store line of `setup --no-join`, and the dry-run line). The `FAILED` table has the `agent key` row for a
+  refused admin token, and a failed `setup` names the command to run again with its `--name` and `--no-join` flags.
+- An existing Beads workspace: the quick start sends it to `setup --no-join` and then `migrate` instead of `init`,
+  and README and the `migrate` notes say that the upstream `.beads/README.md`, `.beads/config.yaml` and
+  `.beads/hooks/` stay in the backup and must be removed from Git in the same commit
+  (`git rm -r --cached --ignore-unmatch ...`), or a clone brings them back.
+- `bootstrap` with `BEADS_CLOUDFLARE_BASE` and `BEADS_CLOUDFLARE_TOKEN` (or `--token-file`) stores no key, so it now
+  says after its last line that every later `bd` command needs the same key and base too; README and SETUP say the
+  same and point at `join --token-file -` for a machine that keeps its state. A `git clone` leaves `.beads` at 0755,
+  so `bootstrap` sets it to 0700 like `init`, `join` and `setup`, and README says `chmod 700 .beads` for a clone
+  without it.
+- `migrate` counts read "1 issue"/"1 memory" instead of "1 issues"/"1 memories".
+
 ## 0.2.18 (2026-11-13)
 
 ### Added

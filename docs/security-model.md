@@ -105,8 +105,11 @@ answers that sign-in is not configured and only agent keys work. With them, the 
 server for MCP and API clients, and Cloudflare Access (an Access for SaaS OIDC application) is the identity
 provider:
 
-1. A client registers (dynamic registration or a client metadata document) and sends the person to `/authorize`.
-2. The Worker shows a consent page naming the client and the redirect host, and asks which scopes to grant.
+1. A client registers (dynamic registration or a client metadata document) and sends the person to `/authorize`. Its
+   RFC 8707 resource indicator names the store (its origin) or the MCP endpoint `<store>/mcp`, which is mapped to the
+   origin; the token audience is always the origin, and any other value is refused with `invalid_target`.
+2. The Worker shows a consent page naming the client, the redirect host, which trackers a signed-in person reaches
+   (every tracker, or the number the repository policy maps, never their names before sign-in) and what each scope allows, and asks which scopes to grant.
 3. After consent it redirects to Access with PKCE and a nonce; Access applies the operator's Access policy.
 4. On return the Worker exchanges the code, verifies the ID token's signature against Access's keys, and issues its
    own tokens. The Access tokens are not kept; the grant holds only the person's subject, e-mail and name.
@@ -126,6 +129,14 @@ the repository policy maps.
 Keep them in Worker secrets and a secret store you control, never in `wrangler.jsonc`, `cloudflare.config.ts` or a
 repository. The setup tool writes them through a temporary owner-only file that it deletes after the deploy; see
 [the Cloudflare CLI steps](cloudflare-cli.md).
+
+## An embedded engine
+
+A Worker that embeds the engine ([engine.md](engine.md)) replaces this whole section's credentials with its own: it
+authenticates the caller, chooses the store object and passes a principal with an explicit, non-empty tracker list
+and a read or read/write grant. The engine records that principal with `kind: "host"`, never grants the import or
+merge-close scope and serves no key, sign-in, admin or merge-permit route. Separation between the host's customers
+rests on the host addressing a distinct object per customer and naming only that customer's trackers.
 
 ## Limits of the model
 

@@ -11,6 +11,7 @@ import { canonicalJson, isObject, sha256Hex, type Json } from "../tracker/util";
 import { dropUndefined, mutationId, resultOf, SCOPE_ERROR, tracker, workerActor, workerCall, type ToolDeps } from "./tools";
 
 export const GOVERNED_WRITE_TOOLS = new Set(["beads_create", "beads_update", "beads_comment", "beads_close", "beads_block"]);
+const NON_IDEMPOTENT_GOVERNED = new Set(["beads_create", "beads_comment"]);
 
 type Issue = Record<string, unknown> & { id?: string; revision?: string; labels?: string[]; comments?: { id: string; text?: string; author?: string }[]; dependencies?: { id: string; dependency_type?: string }[] };
 
@@ -60,7 +61,12 @@ export function registerGoverned(server: McpServer, deps: ToolDeps): McpServer {
       async (args) => {
         const a = args as z.infer<z.ZodObject<S>> & { tracker: string };
         if (!trackerAllowed(deps.principal, a.tracker)) return resultOf(forbiddenTracker(a.tracker));
-        return resultOf(await deps.store.read(op, { tracker: a.tracker, principal: deps.principal, agent: deps.agent, ...map(a) }));
+        try {
+          return resultOf(await deps.store.read(op, { tracker: a.tracker, principal: deps.principal, agent: deps.agent, ...map(a) }));
+        } catch (error) {
+          console.error("mcp governed read failed", name, error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+          return resultOf({ status: 503, body: { code: "store_unavailable", detail: "the tracker store did not answer this read; retry safely" } });
+        }
       },
     );
   };
@@ -78,7 +84,7 @@ export function registerGoverned(server: McpServer, deps: ToolDeps): McpServer {
   ) => {
     server.registerTool(
       name,
-      { description, inputSchema: z.object({ tracker, ...shape, mutation_id: mutationId, worker_actor: workerActor }), annotations: { readOnlyHint: false, idempotentHint: true } },
+      { description, inputSchema: z.object({ tracker, ...shape, mutation_id: mutationId, worker_actor: workerActor }), annotations: { readOnlyHint: false, idempotentHint: !NON_IDEMPOTENT_GOVERNED.has(name) } },
       async (args): Promise<CallToolResult> => {
         if (!deps.canWrite) return SCOPE_ERROR;
         const { tracker: t, mutation_id, worker_actor, ...rest } = args as z.infer<z.ZodObject<S>> & { tracker: string; mutation_id?: string; worker_actor?: string };
@@ -96,26 +102,55 @@ export function registerGoverned(server: McpServer, deps: ToolDeps): McpServer {
         const written = out.body as Json;
         const issueId = target(a, written);
         let back: Out | undefined;
-        try {
-          if (issueId) back = await deps.store.read("getIssue", { tracker: t, principal: deps.principal, agent: call.agent, id: issueId, get: { includeComments: true } });
-          if (issueId && name === "beads_block" && back && back.status < 400 && isObject(back.body)) {
-            const edges = (await deps.store.read("listDependencies", { tracker: t, principal: deps.principal, params: { ids: [issueId], types: ["blocks"] } })) as Out;
-            if (edges.status >= 400 || !isObject(edges.body)) back = undefined;
-            else back.body.x_dependency_edges = edges.body.items;
+        let readbackError: string | undefined;
+        if (issueId) {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            readbackError = undefined;
+            try {
+              const fetched: Out = await deps.store.read("getIssue", { tracker: t, principal: deps.principal, agent: call.agent, id: issueId, get: { includeComments: true } });
+              if (name === "beads_block" && fetched.status < 400 && isObject(fetched.body)) {
+                const edges = (await deps.store.read("listDependencies", { tracker: t, principal: deps.principal, params: { ids: [issueId], types: ["blocks"] } })) as Out;
+                if (edges.status >= 400 || !isObject(edges.body)) {
+                  readbackError = `listDependencies returned HTTP ${edges.status}`;
+                  back = undefined;
+                } else {
+                  fetched.body.x_dependency_edges = edges.body.items;
+                  back = fetched;
+                }
+              } else {
+                back = fetched;
+              }
+              if (back && back.status < 400) break;
+              if (back && back.status < 500) {
+                readbackError = `getIssue returned HTTP ${back.status}`;
+                break;
+              }
+              readbackError = back ? `getIssue returned HTTP ${back.status}` : readbackError ?? "readback failed";
+            } catch (error) {
+              /* The write was acknowledged; a lost readback remains applied but unverified. */
+              readbackError = error instanceof Error ? error.message.slice(0, 160) : "store readback transport error";
+              back = undefined;
+            }
+            if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 150));
           }
-        } catch { /* The write was acknowledged; a lost readback remains applied but unverified. */ }
+        }
         const stored = back && back.status < 400 ? (back.body as Issue) : undefined;
         if (!issueId || !stored || !verify(a, written, stored)) {
           const body = {
             code: "readback_mismatch",
             x_outcome: "applied_unverified", x_mutation_applied: true, mutation_id: mutation_id ?? null,
             detail: "the write was accepted but the stored bead does not show it; read it back again and do not replay the write",
+            ...(readbackError ? { readback_error: readbackError } : {}),
             result: written, readback: stored ?? null, request_id: crypto.randomUUID(),
           };
           return { isError: true, structuredContent: body, content: [{ type: "text", text: JSON.stringify(body) }] };
         }
-        const receipt = `BEADS_REMOTE_WRITE_OK repo=${t} tracker=cloudflare route=mcp op=${name} id=${issueId} revision=${stored.revision ?? ""}`;
-        const body = { receipt, x_outcome: "verified", mutation_id: mutation_id ?? null, result: written, readback: stored };
+        const alreadyClosed = name === "beads_close" && (
+          written.already_closed === true
+          || (Array.isArray(written.items) && written.items.some((r: Json) => r.kind === "close" && r.changed === false))
+        );
+        const receipt = `BEADS_REMOTE_WRITE_OK repo=${t} tracker=cloudflare route=mcp op=${name} id=${issueId} revision=${stored.revision ?? ""}${alreadyClosed ? " already_closed=true" : ""}`;
+        const body = { receipt, x_outcome: "verified", ...(alreadyClosed ? { already_closed: true } : {}), mutation_id: mutation_id ?? null, result: written, readback: stored };
         return { structuredContent: body, content: [{ type: "text", text: `${receipt}\n${JSON.stringify(body)}` }] };
       },
     );
@@ -165,7 +200,14 @@ export function registerGoverned(server: McpServer, deps: ToolDeps): McpServer {
   }, "createIssue", (a) => ({
     body: dropUndefined({ actor, title: a.title, issue_type: a.issue_type ?? "task", description: a.description, priority: a.priority ?? 2, labels: a.labels, assignee: a.assignee, parent_id: a.parent_id }),
   }), (_a, w) => (typeof w.id === "string" ? w.id : undefined),
-  (a, w, s) => s.id === w.id && sameScalars({ ...a, issue_type: a.issue_type ?? "task", priority: a.priority ?? 2 }, s) && hasLabels(s, a.labels));
+  (a, w, s) => s.id === w.id && sameScalars({ ...a, issue_type: a.issue_type ?? "task", priority: a.priority ?? 2 }, s) && hasLabels(s, a.labels),
+  (a) => ({
+    ...a,
+    title: a.title.trim(),
+    ...(a.assignee !== undefined ? { assignee: a.assignee.trim() } : {}),
+    ...(a.parent_id !== undefined ? { parent_id: a.parent_id.trim() } : {}),
+    ...(a.labels ? { labels: a.labels.map((l) => l.trim()).filter(Boolean) } : {}),
+  }));
 
   write("beads_update", "Change fields of a bead; pass expected_version (its revision) to refuse overwriting a concurrent change.", {
     id,
@@ -177,7 +219,22 @@ export function registerGoverned(server: McpServer, deps: ToolDeps): McpServer {
     }).partial().describe("Fields to change."),
     expected_version: z.string().optional(),
   }, "updateIssue", (a) => ({ id: a.id, body: dropUndefined({ actor, patch: a.patch, expected_version: a.expected_version }) }),
-  (a) => a.id, (a, _w, s) => sameScalars(a.patch, s) && hasLabels(s, a.patch.add_labels, a.patch.remove_labels));
+  (a) => a.id, (a, _w, s) => {
+    const removed = new Set(a.patch.remove_labels ?? []);
+    const effectiveAdd = a.patch.add_labels?.filter((l) => !removed.has(l));
+    return sameScalars(a.patch, s) && hasLabels(s, effectiveAdd, a.patch.remove_labels);
+  },
+  (a) => ({
+    ...a,
+    patch: {
+      ...a.patch,
+      ...(a.patch.title !== undefined ? { title: a.patch.title.trim() } : {}),
+      ...(a.patch.assignee !== undefined ? { assignee: a.patch.assignee.trim() } : {}),
+      ...(a.patch.parent_id !== undefined ? { parent_id: a.patch.parent_id.trim() } : {}),
+      ...(a.patch.add_labels ? { add_labels: a.patch.add_labels.map((l) => l.trim()).filter(Boolean) } : {}),
+      ...(a.patch.remove_labels ? { remove_labels: a.patch.remove_labels.map((l) => l.trim()).filter(Boolean) } : {}),
+    },
+  }));
 
   write("beads_comment", "Add a comment to a bead; the readback must contain it.", { id, text: z.string().min(1) }, "addComment",
     (a) => ({ id: a.id, body: { author: actor, text: a.text } }),
@@ -193,11 +250,12 @@ export function registerGoverned(server: McpServer, deps: ToolDeps): McpServer {
   }, (a) => a.evidence_comment === undefined ? "closeIssue" : "applyBatch", (a) => a.evidence_comment === undefined
     ? { id: a.id, body: dropUndefined({ actor, reason: a.reason, force: a.force, expected_version: a.expected_version, x_fencing_token: a.fencing_token }) }
     : { body: { actor, items: [
-      { kind: "close", close: dropUndefined({ target: { id: a.id }, reason: a.reason, force: a.force, expected_version: a.expected_version, x_fencing_token: a.fencing_token }) },
+      { kind: "close", close: dropUndefined({ target: { id: a.id }, reason: a.reason, force: a.force, expected_version: a.expected_version, x_fencing_token: a.fencing_token, require_open: true }) },
       { kind: "x_comment", x_comment: { target: { id: a.id }, text: a.evidence_comment } },
     ] } },
   (a) => a.id, (a, w, s) => {
-    if (s.status !== "closed" || (a.reason !== undefined && (s.close_reason ?? "") !== a.reason)) return false;
+    const alreadyClosed = a.evidence_comment === undefined && w.already_closed === true;
+    if (s.status !== "closed" || (!alreadyClosed && a.reason !== undefined && (s.close_reason ?? "") !== a.reason)) return false;
     if (a.evidence_comment === undefined) return true;
     const results = Array.isArray(w.items) ? w.items : [];
     const comment = results.find((r: Json) => r.kind === "x_comment");

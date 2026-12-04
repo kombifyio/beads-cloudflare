@@ -8,7 +8,7 @@ import { recordEdgeRemoved } from "./edges";
 import { checkMembers, METADATA_KEY, optBool, optString } from "./body";
 import { recordEvent, type Ctx } from "./events";
 import { parseVersionToken, etagOf } from "./issues";
-import { all, chunks, loadIssue, one, type IssueRow } from "./model";
+import { all, chunks, loadIssue, one } from "./model";
 import { invalid, issueNotFound, refuse } from "./problem";
 import type { Out } from "./problem";
 import { canonicalJson, hasControlChar, isObject, safeJson, setOwn, type Json } from "./util";

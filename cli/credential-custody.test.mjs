@@ -19,7 +19,7 @@ const READER = { app_id: "123", installation_id: "456", repositories: ["team/pro
 const PRELOAD = String.raw`
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 const originalSpawn = childProcess.spawnSync;
 const record = (value) => appendFileSync(process.env.BCF_CALLS, JSON.stringify(value) + "\n");
@@ -49,8 +49,24 @@ childProcess.spawnSync = (command, args, options = {}) => {
     }
     if (argv[0] === "workers" && argv[1] === "secrets") return answer([{ name: "ADMIN_TOKEN" }, { name: "COOKIE_ENCRYPTION_KEY" }]);
     if (argv[0] === "kv" && argv[2] === "list") return answer([{ title: "beads-cloudflare-oauth", id: "b".repeat(32) }]);
+    if (argv[0] === "zero-trust") {
+      // Access for SaaS: the application, once created, is listed; its client secret is echoed only by the create.
+      const what = argv.slice(1, argv[1] === "access" ? 4 : 3).join(" ");
+      const created = (() => { try { return JSON.parse(readFileSync(process.env.BCF_ACCESS_APP, "utf8")); } catch { return undefined; } })();
+      if (what === "organization get") return answer({ auth_domain: "team.cloudflareaccess.com" });
+      if (what === "identity-providers list") return answer([{ id: "pin", type: "onetimepin" }]);
+      if (what === "access policies list") return answer(process.env.BCF_ACCESS_POLICY ? [{ id: "policy", name: "beads-cloudflare sign-in", decision: "allow", include: [{ email: { email: "admin@example.com" } }] }] : []);
+      if (what === "access policies create") return answer({ id: "policy" });
+      if (what === "access applications list") return answer(created ? [created] : []);
+      if (what === "access applications create") {
+        const app = { id: "app", name: "beads-cloudflare", type: "saas", allowed_idps: ["pin"], policies: [{ id: "policy" }], saas_app: { auth_type: "oidc", client_id: "fixture-client-id", redirect_uris: [process.env.BCF_BASE + "/callback"], grant_types: ["authorization_code_with_pkce"], scopes: ["openid", "email", "profile"] } };
+        writeFileSync(process.env.BCF_ACCESS_APP, JSON.stringify(app));
+        return answer({ ...app, saas_app: { ...app.saas_app, client_secret: process.env.BCF_ACCESS_SECRET } });
+      }
+    }
     if (argv[0] === "deploy") {
-      record({ tool: "deploy", policy: options.env.BEADS_GITHUB_REPOSITORIES, reader: options.env.BEADS_GITHUB_READ_APP, issuer: options.env.BEADS_ACCESS_ISSUER });
+      const file = argv.indexOf("--secrets-file");
+      record({ tool: "deploy", policy: options.env.BEADS_GITHUB_REPOSITORIES, reader: options.env.BEADS_GITHUB_READ_APP, issuer: options.env.BEADS_ACCESS_ISSUER, secrets: file < 0 ? [] : Object.keys(JSON.parse(readFileSync(argv[file + 1], "utf8"))) });
       if (process.env.BCF_DEPLOY_FAIL) {
         const secrets = JSON.parse(readFileSync(argv[argv.indexOf("--secrets-file") + 1], "utf8"));
         return answer("", 1, "provider error " + Object.values(secrets).join(" "));
@@ -163,4 +179,313 @@ test("setup preserves an existing key through rollout and authorization failures
   assert.equal(rejected.calls.filter((call) => call.tool === "create-key").length, 1);
   assert.equal(JSON.parse(readFileSync(credentials, "utf8"))[BASE].token, replacement);
   assert.equal(rejected.output.includes(replacement), false);
+});
+
+test("setup --sign-in keeps the Access client secret out of the output and finishes an interrupted run without a second application", (t) => {
+  const f = fixture(t);
+  const secret = "fixture-access-client-secret";
+  const extra = { BCF_ACCESS_APP: join(f.root, "access-app.json"), BCF_ACCESS_SECRET: secret };
+  const args = ["setup", "--origin", BASE, "--no-join", "--sign-in", "--admin-email", "admin@example.com"];
+  const statePath = join(f.config, "beads-cloudflare", "stores", "beads-cloudflare.json");
+  // The deploy after the application was created fails and echoes the uploaded secrets: nothing is printed, the client is kept owner-only.
+  const failed = f.run(args, { ...extra, BCF_DEPLOY_FAIL: "1" });
+  assert.equal(failed.status, 1, failed.output);
+  assert.equal(failed.calls.filter((call) => call.args?.slice(0, 4).join(" ") === "zero-trust access applications create").length, 1);
+  assert.equal(failed.output.includes(secret), false, "the Access client secret appeared in CLI output");
+  assert.equal(JSON.parse(readFileSync(statePath, "utf8")).access_client_secret, secret);
+  // The rerun finds the application, uploads the kept client, creates no second application and then drops the copy.
+  const resumed = f.run(args, { ...extra, BCF_ACCESS_POLICY: "1" });
+  assert.equal(resumed.status, 0, resumed.output);
+  assert.equal(resumed.calls.some((call) => call.args?.slice(0, 4).join(" ") === "zero-trust access applications create"), false, "a second Access application was created");
+  const deploys = resumed.calls.filter((call) => call.tool === "deploy");
+  assert.ok(deploys.some((call) => call.secrets.includes("ACCESS_CLIENT_SECRET") && call.issuer === "https://team.cloudflareaccess.com/cdn-cgi/access/sso/oidc/fixture-client-id"), JSON.stringify(deploys));
+  assert.equal(resumed.output.includes(secret), false, "the Access client secret appeared in CLI output");
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(state.access_client_secret, undefined, "the kept client copy outlived the successful deploy");
+});
+
+test("oauth credential rotation serializes concurrent callers, preserves unrelated keys and upgrades legacy flat records", async (t) => {
+  const { readOauthCredential, refreshOauthCredential, saveOauthCredential } = await import("./oauth.mjs");
+  const root = mkdtempSync(join(tmpdir(), "bcf-oauth-test-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, "credentials.json");
+  const expiredIso = new Date(Date.now() - 60_000).toISOString();
+  const freshIso = new Date(Date.now() + 3_600_000).toISOString();
+
+  // Expired duplicate-slash entry must not shadow a fresh normalized entry.
+  const picked = readOauthCredential({
+    [`${BASE}/`]: { oauth: { client_id: "c1", access_token: "expired_tok", expires_at: expiredIso } },
+    [BASE]: { oauth: { client_id: "c1", access_token: "fresh_tok", expires_at: freshIso } },
+  }, BASE);
+  assert.equal(picked?.token, "fresh_tok");
+  assert.equal(picked?.fresh, true);
+
+  // Legacy flat record + unrelated static key, github binding and stale trailing-slash alias survive atomic rotation cleanly.
+  writeFileSync(file, JSON.stringify({
+    [`${BASE}/`]: { oauth: { client_id: "old-client", access_token: "stale_alias", refresh_token: "spent_refresh", expires_at: expiredIso } },
+    [BASE]: {
+      token: "static_agent_key",
+      github: { "team/project#project": { token: "gh_key", expires_at: freshIso } },
+      client_id: "client-1",
+      access_token: "old_access",
+      refresh_token: "old_refresh",
+      expires_at: Date.now() - 10_000,
+    },
+    "https://other.example.com": { token: "other_key" },
+  }), { mode: 0o600 });
+
+  let tokenCalls = 0;
+  const fetchImpl = async (url, init) => {
+    assert.equal(url, `${BASE}/oauth/token`);
+    assert.equal(init.redirect, "error");
+    tokenCalls++;
+    await new Promise((r) => setTimeout(r, 40));
+    return new Response(JSON.stringify({
+      access_token: `new_access_${tokenCalls}`,
+      refresh_token: `new_refresh_${tokenCalls}`,
+      expires_in: 3600,
+      scope: "beads:read beads:write offline_access",
+    }), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  const [a, b] = await Promise.all([
+    refreshOauthCredential({ base: BASE, credentialsFile: file, fetchImpl }),
+    refreshOauthCredential({ base: BASE, credentialsFile: file, fetchImpl }),
+  ]);
+  assert.equal(tokenCalls, 1, "concurrent callers must serialize and rotate the refresh token once");
+  assert.equal(a?.token, "new_access_1");
+  assert.equal(b?.token, "new_access_1");
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  assert.equal(saved[BASE].token, "static_agent_key");
+  assert.equal(saved[BASE].github["team/project#project"].token, "gh_key");
+  assert.equal(saved[BASE].oauth.access_token, "new_access_1");
+  assert.equal(saved[BASE].oauth.refresh_token, "new_refresh_1");
+  assert.equal(saved[BASE].access_token, undefined, "legacy flat fields are cleaned on upgrade");
+  assert.equal(saved[BASE].expires_at, undefined, "legacy numeric top-level expires_at is stripped so Go bd unmarshaling stays valid");
+  assert.equal(saved[`${BASE}/`], undefined, "stale trailing-slash OAuth alias is removed on save");
+  assert.equal(saved["https://other.example.com"].token, "other_key");
+
+  // saveOauthCredential also keeps unrelated fields intact.
+  await saveOauthCredential(file, BASE, { client_id: "client-1", access_token: "saved_access", refresh_token: "saved_refresh", expires_at: freshIso });
+  assert.equal(JSON.parse(readFileSync(file, "utf8"))[BASE].token, "static_agent_key");
+
+  // forceRefresh on a still-fresh legacy flat record upgrades cleanly without discarding the rotated refresh token.
+  const legacyFile = join(root, "legacy-fresh.json");
+  writeFileSync(legacyFile, JSON.stringify({
+    [BASE]: { client_id: "client-legacy", access_token: "legacy_fresh_access", refresh_token: "legacy_refresh", expires_at: Date.now() + 3_600_000 },
+  }), { mode: 0o600 });
+  const forced = await refreshOauthCredential({
+    base: BASE,
+    credentialsFile: legacyFile,
+    forceRefresh: true,
+    fetchImpl: async () => new Response(JSON.stringify({ access_token: "rotated_legacy_access", refresh_token: "rotated_legacy_refresh", expires_in: 3600 }), { status: 200 }),
+  });
+  assert.equal(forced?.token, "rotated_legacy_access");
+  assert.equal(forced?.refreshed, true);
+  const upgraded = JSON.parse(readFileSync(legacyFile, "utf8"));
+  assert.equal(upgraded[BASE].oauth.refresh_token, "rotated_legacy_refresh");
+  assert.equal(upgraded[BASE].expires_at, undefined);
+
+  // Uninstall deleting the credentials file during an in-flight refresh aborts instead of recreating deleted credentials.
+  const uninstallFile = join(root, "uninstall-race.json");
+  writeFileSync(uninstallFile, JSON.stringify({
+    [BASE]: { oauth: { client_id: "c-u", access_token: "old_u", refresh_token: "ref_u", expires_at: expiredIso } },
+  }), { mode: 0o600 });
+  await assert.rejects(
+    refreshOauthCredential({
+      base: BASE,
+      credentialsFile: uninstallFile,
+      fetchImpl: async () => {
+        rmSync(uninstallFile, { force: true });
+        return new Response(JSON.stringify({ access_token: "zombie_tok", refresh_token: "zombie_ref", expires_in: 3600 }), { status: 200 });
+      },
+    }),
+    /removed during refresh/i,
+  );
+  assert.equal(readFileSync(join(import.meta.dirname, "..", "scripts", "login.mjs"), "utf8").includes('"beads-cloudflare", "credentials.json"'), true);
+});
+
+test("mcp-bridge pins bearer across 502 retries, never auto-keys unknown write tools, rejects mixed-tracker batches and echoes mutation_id", () => {
+  const bridgeUrl = pathToFileURL(join(import.meta.dirname, "mcp-bridge.mjs")).href;
+  const script = `
+import assert from "node:assert/strict";
+import { runBridge } from ${JSON.stringify(bridgeUrl)};
+const calls = [];
+let keyVersion = 1;
+const resolveKey = async () => "bearer_" + keyVersion;
+const fetchImpl = async (_url, init) => {
+  const body = JSON.parse(init.body);
+  calls.push({ auth: init.headers.Authorization, body });
+  // 1) beads_create gets 502 once, then keyVersion changes concurrently; retry MUST keep bearer_1.
+  if (body?.id === 1 && calls.filter((c) => c.body?.id === 1).length === 1) {
+    keyVersion = 2;
+    return new Response("bad gateway", { status: 502 });
+  }
+  if (body?.id === 1) {
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  // 2) unknown custom write tool gets 502 -> must NOT be auto-keyed or retried.
+  if (body?.id === 2) {
+    return new Response("bad gateway", { status: 502 });
+  }
+  // 3) known write tool fails all 3 attempts with 503 -> error echoes injected mutation_id + x_outcome=unknown.
+  if (body?.id === 3) {
+    return new Response("unavailable", { status: 503 });
+  }
+  throw new Error("unexpected call " + JSON.stringify(body));
+};
+await runBridge({ endpoint: "https://beads.example.com/mcp", key: "bearer_1", defaultTracker: "alpha", resolveKey, fetchImpl });
+process.stderr.write("CALLS=" + JSON.stringify(calls) + "\\n");
+`;
+  const input = [
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "beads_create", arguments: { tracker: "alpha", title: "one" } } }),
+    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "custom_host_extension", arguments: { tracker: "alpha", x: 1 } } }),
+    JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "beads_comment", arguments: { tracker: "alpha", id: "a-1", text: "hi" } } }),
+    JSON.stringify([
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "beads_list", arguments: { tracker: "alpha" } } },
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "beads_list", arguments: { tracker: "beta" } } },
+    ]),
+  ].join("\n") + "\n";
+
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], { input, encoding: "utf8", timeout: 10_000 });
+  assert.equal(res.status, 0, res.stderr);
+  const replies = res.stdout.trim().split("\n").map((l) => JSON.parse(l));
+  const callsLine = res.stderr.trim().split("\n").find((l) => l.startsWith("CALLS="));
+  const calls = JSON.parse(callsLine.slice(6));
+
+  const id1Calls = calls.filter((c) => c.body?.id === 1);
+  assert.equal(id1Calls.length, 2);
+  assert.equal(id1Calls[0].auth, "Bearer bearer_1");
+  assert.equal(id1Calls[1].auth, "Bearer bearer_1", "retry must not switch principals after uncertain 502");
+  assert.equal(id1Calls[0].body.params.arguments.mutation_id, id1Calls[1].body.params.arguments.mutation_id);
+
+  const id2Calls = calls.filter((c) => c.body?.id === 2);
+  assert.equal(id2Calls.length, 1, "unknown write tool must not be retried");
+  assert.equal(id2Calls[0].body.params.arguments.mutation_id, undefined, "unknown write tool must not get auto mutation_id");
+  const reply2 = replies.find((r) => r.id === 2);
+  assert.equal(reply2.error.data.x_outcome, "unknown");
+
+  const id3Calls = calls.filter((c) => c.body?.id === 3);
+  assert.equal(id3Calls.length, 3);
+  const reply3 = replies.find((r) => r.id === 3);
+  assert.equal(reply3.error.data.x_outcome, "unknown");
+  assert.equal(reply3.error.data.mutation_id, id3Calls[0].body.params.arguments.mutation_id);
+
+  const reply4 = replies.find((r) => r.id === 4);
+  const reply5 = replies.find((r) => r.id === 5);
+  assert.match(reply4.error.message, /mixed trackers/i);
+  assert.match(reply5.error.message, /mixed trackers/i);
+  assert.equal(calls.some((c) => Array.isArray(c.body)), false, "mixed-tracker batch must not be dispatched");
+});
+
+test("agent MCP config builders bind tracker/repository and reject malformed JSON/quoted TOML duplicates", async () => {
+  const { mcpCommand, withClaudeMcp, withCodexMcp } = await import("./lib.mjs");
+  const cmd = mcpCommand("0.2.20", BASE, "linux", { tracker: "proj", githubRepository: "org/repo" });
+  assert.deepEqual(cmd.args.slice(-4), ["--tracker", "proj", "--github-repository", "org/repo"]);
+  assert.ok(withClaudeMcp('{"mcpServers":[]}', cmd).problem);
+  const toml = withCodexMcp('[mcp_servers."beads"]\ncommand = "old"\nargs = []\n\n[mcp_servers.other]\ncommand = "keep"\n', cmd);
+  assert.equal((toml.match(/\[mcp_servers\.(?:beads|"beads")\]/g) ?? []).length, 1);
+  assert.ok(toml.includes("[mcp_servers.other]"));
+});
+
+test("mcp-bridge preserves uncertainty across caller retries on 401, pins principalKey, and matches server write tool list", () => {
+  const bridgeSrc = readFileSync(join(import.meta.dirname, "mcp-bridge.mjs"), "utf8");
+  const toolsSrc = readFileSync(join(import.meta.dirname, "..", "src", "mcp", "tools.ts"), "utf8");
+  const governedSrc = readFileSync(join(import.meta.dirname, "..", "src", "mcp", "governed.ts"), "utf8");
+  const extractNames = (src, re) => [...src.matchAll(re)].map((m) => m[1]);
+  const bridgeWrites = new Set(extractNames(
+    /const IDEMPOTENT_WRITE_TOOLS = new Set\(\[([\s\S]*?)\]\);/.exec(bridgeSrc)?.[1] ?? "",
+    /"([a-z_]+)"/g,
+  ));
+  const serverWrites = new Set([
+    ...extractNames(toolsSrc, /\bwrite\("([a-z_]+)"/g),
+    ...extractNames(governedSrc, /\bwrite\("([a-z_]+)"/g),
+  ]);
+  assert.deepEqual([...bridgeWrites].sort(), [...serverWrites].sort(), "IDEMPOTENT_WRITE_TOOLS in cli/mcp-bridge.mjs must match every server write tool");
+
+  const bridgeUrl = pathToFileURL(join(import.meta.dirname, "mcp-bridge.mjs")).href;
+  const script = `
+import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
+import { runBridge } from ${JSON.stringify(bridgeUrl)};
+const calls = [];
+let mode = "first";
+const stdin = new PassThrough();
+Object.defineProperty(process, "stdin", { value: stdin });
+const replies = [];
+const origWrite = process.stdout.write.bind(process.stdout);
+let nextStep = null;
+process.stdout.write = (chunk, ...rest) => {
+  for (const line of String(chunk).trim().split("\\n").filter(Boolean)) {
+    const parsed = JSON.parse(line);
+    replies.push(parsed);
+    if (nextStep) { const fn = nextStep; nextStep = null; fn(parsed); }
+  }
+  return true;
+};
+const sendAndWait = (msg) => new Promise((resolve) => {
+  nextStep = resolve;
+  stdin.write(JSON.stringify(msg) + "\\n");
+});
+const resolveKey = async ({ forceRefresh, requiredPrincipalKey }) => {
+  if (requiredPrincipalKey && mode === "switch-account-same-source") {
+    return { token: "gh_other_account", principalKey: "github:org/repo#alpha" };
+  }
+  if (forceRefresh && requiredPrincipalKey === "github:org/repo#alpha") {
+    return { token: "gh_tok_2", principalKey: "github:org/repo#alpha" };
+  }
+  return { token: "gh_tok_1", principalKey: "github:org/repo#alpha" };
+};
+const fetchImpl = async (_url, init) => {
+  const body = JSON.parse(init.body);
+  const auth = init.headers.Authorization;
+  // Subject probe via tracker_context returns distinct subject for gh_other_account vs gh_tok_1/gh_tok_2.
+  if (body.params?.name === "tracker_context") {
+    const subject = auth === "Bearer gh_other_account" ? "user:bob" : "user:alice";
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { structuredContent: { x_identity: { subject } } } }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  calls.push({ id: body.id, auth, mid: body.params?.arguments?.mutation_id });
+  // #1 returns HTTP 200 with structured x_outcome=unknown -> MUST stay uncertain!
+  if (body.id === 1) {
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { isError: true, structuredContent: { code: "write_outcome_unknown", x_outcome: "unknown", mutation_id: "m-pin-1" } } }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  // #2 hits 401 and resolver returns a token from a DIFFERENT account under the SAME principalKey -> MUST refuse and preserve x_outcome=unknown!
+  if (body.id === 2) {
+    mode = "switch-account-same-source";
+    return new Response("unauthorized", { status: 401 });
+  }
+  // #3 hits 401 and resolver renews under the SAME verified subject (user:alice) -> succeeds with gh_tok_2!
+  if (body.id === 3 && calls.filter((c) => c.id === 3).length === 1) {
+    mode = "same-principal";
+    return new Response("unauthorized", { status: 401 });
+  }
+  if (body.id === 3) {
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { ok: true } }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  throw new Error("unexpected " + JSON.stringify(body));
+};
+const bridgePromise = runBridge({ endpoint: "https://beads.example.com/mcp", key: "gh_tok_1", initialPrincipalKey: "github:org/repo#alpha", defaultTracker: "alpha", resolveKey, fetchImpl });
+// Warm verified subject for gh_tok_1 (user:alice) via tracker_context.
+await sendAndWait({ jsonrpc: "2.0", id: 0, method: "tools/call", params: { name: "tracker_context", arguments: { tracker: "alpha" } } });
+await sendAndWait({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "beads_create", arguments: { tracker: "alpha", title: "x", mutation_id: "m-pin-1" } } });
+await sendAndWait({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "beads_create", arguments: { tracker: "alpha", title: "x", mutation_id: "m-pin-1" } } });
+await sendAndWait({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "beads_create", arguments: { tracker: "alpha", title: "x", mutation_id: "m-pin-1" } } });
+stdin.end();
+await bridgePromise;
+origWrite(JSON.stringify({ replies, calls }) + "\\n");
+`;
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(res.status, 0, res.stderr);
+  const { replies, calls } = JSON.parse(res.stdout.trim());
+
+  // Replay #2 hits 401 after HTTP 200 x_outcome=unknown; resolver returns a different account (user:bob) under the same source -> bridge MUST refuse AND preserve x_outcome=unknown + mutation_id!
+  const reply2 = replies.find((r) => r.id === 2);
+  assert.equal(reply2.error.data.x_outcome, "unknown");
+  assert.equal(reply2.error.data.mutation_id, "m-pin-1");
+  assert.equal(calls.some((c) => c.auth === "Bearer gh_other_account"), false, "bridge must never dispatch replay under a different verified subject");
+
+  // Replay #3 hits 401 and resolver renews under the SAME verified subject (user:alice) -> succeeds with gh_tok_2!
+  const reply3 = replies.find((r) => r.id === 3);
+  assert.deepEqual(reply3.result, { ok: true });
+  assert.equal(calls.filter((c) => c.id === 3).at(-1).auth, "Bearer gh_tok_2");
 });

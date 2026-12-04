@@ -1,7 +1,7 @@
 // The tracker HTTP API: /t/{tracker} + the upstream /v0 path. A declared profile of the bd serve contract.
-import { scopeRefusal, type ApiContext } from "../auth/provider";
+import { scopeRefusal, type RequestAuth } from "../auth/request";
 import { trackerAllowed, effectiveScopes } from "../auth/scopes";
-import { SCOPE_MERGE_CLOSE, mergeReason, signMergePermit, verifyMergeProof, verifyMergeCredential } from "../auth/merge-close";
+import { MERGE_PERMIT_TTL_MS, SCOPE_MERGE_CLOSE, mergeReason, signMergePermit, verifyMergeProof, verifyMergeCredential } from "../auth/merge-close";
 import { z } from "zod";
 import { forbiddenTracker, NO_SUCH_ROUTE, problemOut, Refusal, invalid, rejectedWrite } from "../tracker/problem";
 import { inspectIdentity } from "../auth/identity";
@@ -144,9 +144,12 @@ export function route(method: string, path: string): Route | undefined {
   return undefined;
 }
 
-export function storeFor(env: Env): DurableObjectStub<TeamStore> {
-  const ns = env.TEAM_STORE as unknown as DurableObjectNamespace<TeamStore>;
-  return ns.get(ns.idFromName(env.TEAM));
+/** Where a tracker request runs: the store object it addresses and, when the host offers merge permits, their signing key. */
+export interface TrackerHost {
+  store: DurableObjectStub<TeamStore>;
+  mergePermitKey?: string;
+  /** Canonical owner/name keys a holder permit may name. Read only when a permit is minted. */
+  batchRepositories?: () => readonly string[];
 }
 
 export function respond(out: Out, requestId: string, extra: HeadersInit = {}): Response {
@@ -349,7 +352,7 @@ function ifMatchVersion(request: Request): number | undefined {
   return Number(match[1]);
 }
 
-export async function handleTracker(request: Request, env: Env, ctx: ApiContext): Promise<Response> {
+export async function handleTracker(request: Request, host: TrackerHost, ctx: RequestAuth): Promise<Response> {
   const requestId = crypto.randomUUID();
   const url = new URL(request.url);
   const m = /^\/t\/([^/]+)(\/.*)?$/.exec(url.pathname);
@@ -372,7 +375,7 @@ export async function handleTracker(request: Request, env: Env, ctx: ApiContext)
     if (stamp !== null && matched.kind !== "health" && matched.kind !== "context") {
       // A tracker's project id is its own name, unless an import stored the one the workspace carried
       // before it moved here; the stamp must equal one of the two, literally (routes.go projectExempt).
-      const project = await storeFor(env).projectIdOf(tracker);
+      const project = await host.store.projectIdOf(tracker);
       if (stamp !== tracker && stamp !== project) {
         throw invalid("Bd-Project-Id", `the Bd-Project-Id header names project ${JSON.stringify(stamp)}, which this server does not serve`, "project_mismatch")
           .withExtras({ server_project_id: project });
@@ -387,26 +390,33 @@ export async function handleTracker(request: Request, env: Env, ctx: ApiContext)
     }
     if (matched.kind === "context") {
       new Query(url.searchParams).finish();
-      return respond({ status: 200, body: { ...await storeFor(env).contextOf(tracker), x_identity: inspectIdentity(principal, base.agent, ctx.auth.expiresAt) } }, requestId);
+      return respond({ status: 200, body: { ...await host.store.contextOf(tracker), x_identity: inspectIdentity(principal, base.agent, ctx.auth.expiresAt) } }, requestId);
     }
 
-    const store = storeFor(env);
+    const { store, mergePermitKey } = host;
     if (matched.kind === "settlement") {
       new Query(url.searchParams).finish();
       return respond(await store.settleWrite({ ...base, id: matched.id }, request.method === "POST"), requestId);
     }
     if (matched.kind === "permit") {
+      // Merge permits are this deployment's repository-merge bridge; a host without a signing key serves no such route.
+      if (mergePermitKey === undefined) return respond(NO_SUCH_ROUTE, requestId);
       new Query(url.searchParams).finish();
       const input = z.strictObject({ repository: z.string(), head: z.string().regex(/^[0-9a-f]{40}$/), worker: z.string().min(1) }).safeParse(await readBody(request, 4096));
       if (!input.success) throw invalid(undefined, "Merge permit needs repository, exact head and current worker.");
+      // The permit names the member pull request's repository in its canonical spelling. Any other spelling is refused
+      // here, before a signature exists for a close to retry.
+      const canonical = host.batchRepositories?.() ?? [];
+      if (!canonical.includes(input.data.repository))
+        throw invalid("repository", `Merge permit requires a canonical configured repository (${canonical.join(", ") || "none is mapped in GITHUB_REPOSITORIES for the merge closer's owner"}); no permit was issued`, "not_canonical_repository");
       const out: Out = await store.read("getIssue", { ...base, id: matched.id, get: {} });
       const issue = z.object({ revision: z.string(), status: z.string(), x_claim: z.object({ state: z.string(), verified_principal: z.string().nullable(), assignee: z.string(), fencing_token: z.number().int() }) }).safeParse(out.body);
       if (out.status !== 200 || !issue.success || issue.data.status === "closed") throw invalid(undefined, "Merge permit requires a current open issue.");
       const claim = issue.data.x_claim;
       if (claim.state === "live" && (claim.verified_principal !== principal.sub || claim.assignee !== input.data.worker)) throw invalid(undefined, "Only the current verified holder and worker can delegate this claim.");
       // Repository mapping is checked again at exchange; this route delegates no tracker write.
-      const permit = await signMergePermit(env.COOKIE_ENCRYPTION_KEY, { ...input.data, tracker, id: matched.id,
-        principal: principal.sub, fence: claim.fencing_token, revision: issue.data.revision, expires: Date.now() + 7 * 86400_000 });
+      const permit = await signMergePermit(mergePermitKey, { ...input.data, tracker, id: matched.id,
+        principal: principal.sub, fence: claim.fencing_token, revision: issue.data.revision, expires: Date.now() + MERGE_PERMIT_TTL_MS });
       return respond({ status: 200, body: { permit } }, requestId);
     }
     if (matched.kind === "read") {
@@ -428,7 +438,8 @@ export async function handleTracker(request: Request, env: Env, ctx: ApiContext)
 
     let mergePermit: Call["mergePermit"];
     if (restrictedClose) {
-      const verified = await verifyMergeProof(env.COOKIE_ENCRYPTION_KEY, body.x_merge_proof);
+      if (mergePermitKey === undefined) throw invalid(undefined, "This host verifies no merge proof.");
+      const verified = await verifyMergeProof(mergePermitKey, body.x_merge_proof);
       await verifyMergeCredential(principal, verified.proof);
       if (verified.proof.tracker !== tracker || verified.proof.id !== matched.id || body.reason !== mergeReason(verified.proof) ||
           typeof body.expected_version !== "string" || body.force !== undefined || body.x_fencing_token !== undefined) throw invalid(undefined, "Merge close must match the exact permitted target, reason and revision without force.");
